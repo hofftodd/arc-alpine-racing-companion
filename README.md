@@ -63,6 +63,8 @@ It runs entirely on your device. No signal on the hill? No problem.
   printed from the viewer.
 - **Quotations are checked.** If an answer puts words in quotation marks that aren't word for
   word in its sources, ARC flags them, so a paraphrase never passes for the rule's text.
+- **A reference, not a ruling.** Every answer says so: check the cited page, and the Jury
+  decides. Answers drawn from medical guidance say they are not medical advice.
 - **Works offline.** Everything, including the language model, runs on the device.
 
 ## How it works, in one paragraph
@@ -159,7 +161,8 @@ python3 ingest/eval/eval_retrieval.py --db App/Resources/rulebook.sqlite --study
 cd Packages/RulebookKit && swift test          # search and answer logic (macOS 26)
 ```
 
-The pipeline tests use small synthetic documents and run anywhere. The retrieval gate runs
+GitHub runs the pipeline tests and `scripts/check_public.sh` on every push
+(`.github/workflows/checks.yml`). The pipeline tests use small synthetic documents and run anywhere. The retrieval gate runs
 once the real index is built, and checks three things against the real documents (the
 study-guide checks also need the private library, since their questions are copied from the
 guides):

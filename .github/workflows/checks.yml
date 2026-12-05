@@ -1,0 +1,27 @@
+# Runs on every push and pull request: the leak guard (no reference documents in this public
+# repository) and the Python tests, which include the check that the retrieval scorer still
+# matches the Swift ranking. The private library is not checked out, so the tests that need the
+# real documents skip here; run those with scripts/build_resources.sh.
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Leak guard
+        run: scripts/check_public.sh
+      - name: Install Python packages
+        run: pip install -r ingest/requirements.txt
+      - name: Python tests
+        run: python -m pytest ingest/tests
