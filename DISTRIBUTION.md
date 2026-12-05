@@ -161,6 +161,7 @@ one), run `scripts/release.sh` (step 3), and add the new build to your groups. T
 | `scripts/release.sh` stopped after one platform uploaded | Run it again; it takes a fresh build number and uploads both. |
 | *Missing app icon* or *Invalid image… alpha channel* | Don't edit the icon in Preview; regenerate it with `docs/icon/render.js` (see `docs/icon/`). |
 | *Provisioning profile doesn't include the com.apple.developer.kernel.increased-memory-limit entitlement* | In Signing & Capabilities click **+ Capability → Increased Memory Limit**, or enable it for the app ID at developer.apple.com → Identifiers. |
+| The upload succeeded but TestFlight doesn't offer the new build as an update | Its version is lower than the one installed (TestFlight compares the version before the build number). Release with a higher version: `scripts/release.sh 1.0.2`. |
 | ARC is missing in TestFlight on the Mac | Make sure you also archived and uploaded the **Any Mac** build (step 3.3). |
 | *Rulebook unavailable* when ARC opens | `scripts/build_resources.sh` wasn't run before archiving; run it and archive again. |
 | *No documents folder at …/ingest/documents* | The private library isn't checked out: `git submodule update --init` (see the README). |
