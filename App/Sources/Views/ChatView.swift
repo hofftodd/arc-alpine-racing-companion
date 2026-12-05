@@ -5,12 +5,15 @@ import SwiftUI
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var conversation: Conversation
     let newQuestion: () -> Void
 
     @State private var draft = ""
     @State private var streaming: ChatMessage?
     @State private var task: Task<Void, Never>?
+    /// The answer in progress is being generated on the GPU by the downloaded model.
+    @State private var answeringOnGPU = false
     @State private var openCitation: Citation?
     @State private var dictation = Dictation()
     @FocusState private var inputFocused: Bool
@@ -81,6 +84,13 @@ struct ChatView: View {
             task?.cancel()
             dictation.stop()
         }
+        #if os(iOS)
+            .onChange(of: scenePhase) { _, phase in
+                // iOS doesn't allow GPU work in the background: an answer still being generated
+                // by the downloaded model would get the app closed.
+                if phase == .background, answeringOnGPU { task?.cancel() }
+            }
+        #endif
     }
 
     private var inputBar: some View {
@@ -148,10 +158,12 @@ struct ChatView: View {
         streaming = reply
 
         let backend = model.backend
+        answeringOnGPU = model.engine == .mlx
         task = Task {
             defer {
                 streaming = nil
                 task = nil
+                answeringOnGPU = false
                 try? context.save()
             }
             do {
@@ -161,6 +173,7 @@ struct ChatView: View {
                 }
                 guard let backend else {
                     let results = try await service.search(question, limit: 8, context: answerContext)
+                    try Task.checkCancellation()
                     reply.citations = results
                     reply.text = results.isEmpty
                         ? "No matching rules found. Try different wording."
@@ -176,11 +189,16 @@ struct ChatView: View {
                         reply.unverifiedQuotes = unverifiedQuotes
                     }
                 }
-            } catch is CancellationError {
-                reply.text += reply.text.isEmpty ? "Stopped." : " …"
+                // Stop ends the stream quietly instead of throwing, so check for it here.
+                try Task.checkCancellation()
             } catch {
-                reply.failed = true
-                reply.text = "Something went wrong: \(error.localizedDescription)"
+                if error is CancellationError || Task.isCancelled {
+                    reply.stopped = true
+                    reply.text += reply.text.isEmpty ? "Stopped." : " …"
+                } else {
+                    reply.failed = true
+                    reply.text = "Something went wrong: \(error.localizedDescription)"
+                }
             }
         }
     }

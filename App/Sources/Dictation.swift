@@ -14,8 +14,22 @@ final class Dictation {
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    /// Counts dictations, so text from one that has ended is not mistaken for the current one.
+    fileprivate var session = 0
 
-    var isAvailable: Bool { recognizer?.supportsOnDeviceRecognition == true }
+    var isAvailable: Bool {
+        guard recognizer?.supportsOnDeviceRecognition == true else { return false }
+        #if os(macOS)
+            // A Mac mini or Mac Studio may have no microphone at all.
+            return AVCaptureDevice.default(for: .audio) != nil
+        #else
+            return true
+        #endif
+    }
+
+    private struct NoMicrophone: LocalizedError {
+        var errorDescription: String? { "no microphone was found" }
+    }
 
     /// Officials' vocabulary the recognizer would otherwise mishear ("DSQ", not "D S Q").
     private static let vocabulary = [
@@ -44,17 +58,26 @@ final class Dictation {
                 try session.setCategory(.record, mode: .measurement, options: .duckOthers)
                 try session.setActive(true, options: .notifyOthersOnDeactivation)
             #endif
-            Self.installTap(on: engine.inputNode, feeding: request)
+            // With no input device the format is empty, and installing a tap with it raises an
+            // exception that can't be caught.
+            let format = engine.inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { throw NoMicrophone() }
+            Self.installTap(on: engine.inputNode, format: format, feeding: request)
             engine.prepare()
             try engine.start()
+        } catch is NoMicrophone {
+            self.error = "Couldn't start the microphone: no microphone was found."
+            return
         } catch {
             engine.inputNode.removeTap(onBus: 0)
             self.error = "Couldn't start the microphone: \(error.localizedDescription)"
             return
         }
         self.request = request
-        task = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(for: self, onText: onText))
+        session += 1
         isListening = true
+        task = recognizer.recognitionTask(
+            with: request, resultHandler: Self.resultHandler(for: self, session: session, onText: onText))
     }
 
     func stop() {
@@ -81,21 +104,26 @@ final class Dictation {
         return speech ? await AVAudioApplication.requestRecordPermission() : false
     }
 
-    private nonisolated static func installTap(on input: AVAudioInputNode, feeding request: SFSpeechAudioBufferRecognitionRequest) {
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+    private nonisolated static func installTap(
+        on input: AVAudioInputNode, format: AVAudioFormat, feeding request: SFSpeechAudioBufferRecognitionRequest
+    ) {
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
         }
     }
 
     private nonisolated static func resultHandler(
-        for dictation: Dictation, onText: @escaping @MainActor (String) -> Void
+        for dictation: Dictation, session: Int, onText: @escaping @MainActor (String) -> Void
     ) -> @Sendable (SFSpeechRecognitionResult?, (any Error)?) -> Void {
         { [weak dictation] result, error in
             let text = result?.bestTranscription.formattedString
             let done = error != nil || result?.isFinal == true
             Task { @MainActor in
+                // After Send or the mic button ends a dictation, the recognizer still delivers a
+                // last result; it must not refill the ask box that Send just cleared.
+                guard let dictation, dictation.isListening, dictation.session == session else { return }
                 if let text { onText(text) }
-                if done { dictation?.stop() }
+                if done { dictation.stop() }
             }
         }
     }

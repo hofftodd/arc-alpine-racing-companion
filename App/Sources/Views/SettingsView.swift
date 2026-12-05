@@ -18,7 +18,7 @@ struct SettingsView: View {
                 }
                 LabeledContent("In use", value: model.engineName)
             } footer: {
-                Text("Automatic uses Apple Intelligence when it's available, then \(ModelManager.displayName) if it's downloaded, then search only. Everything runs on this device; questions never leave it.")
+                Text("Automatic uses Apple Intelligence when it's available. Without it, \(ModelManager.displayName) answers if it's downloaded and this device has enough memory; otherwise you get search only. Everything runs on this device; questions never leave it.")
             }
 
             Section("\(ModelManager.displayName) model") {
@@ -51,9 +51,7 @@ struct SettingsView: View {
             Text("You can download it again later (\(ModelManager.approximateDownloadSize)).")
         }
         .onChange(of: model.preference) {
-            if model.preference == .mlx || model.preference == .automatic, model.modelManager.isDownloaded {
-                model.modelManager.prepare()
-            }
+            model.applyEnginePreference()
         }
     }
 
@@ -62,7 +60,8 @@ struct SettingsView: View {
         switch manager.state {
         case .notDownloaded:
             Button("Download (\(ModelManager.approximateDownloadSize), Wi-Fi recommended)", systemImage: "arrow.down.circle") {
-                manager.prepare()
+                // Keep it in memory only if it will answer questions under the current setting.
+                manager.prepare(keepLoaded: model.wantsMLX)
             }
         case .downloading(let progress):
             ProgressView(value: progress) { Text("Downloading…") }

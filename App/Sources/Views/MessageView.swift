@@ -18,20 +18,23 @@ struct MessageView: View {
                     .textSelection(.enabled)
             }
         } else {
+            // Decoded once here: this view redraws for every piece of a streaming answer.
+            let citations = message.citations
+            let cited = message.citedSources(in: citations)
             VStack(alignment: .leading, spacing: 10) {
                 if message.text.isEmpty && isStreaming {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(message.citations.isEmpty ? "Searching the guide…" : "Reading \(message.citations.count) rules…")
+                        Text(citations.isEmpty ? "Searching the guide…" : "Reading \(citations.count) rules…")
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Text(Self.render(message.text))
+                    Text(Self.render(message.text, sources: Set(citations.map(\.index))))
                         .textSelection(.enabled)
                         .foregroundStyle(message.failed ? Color.red : Color.primary)
                         .environment(\.openURL, OpenURLAction { url in
                             if let index = Self.citationIndex(from: url),
-                                let citation = message.citations.first(where: { $0.index == index })
+                                let citation = citations.first(where: { $0.index == index })
                             {
                                 open(citation)
                             }
@@ -52,14 +55,14 @@ struct MessageView: View {
                     .foregroundStyle(.orange)
                 }
 
-                if !message.citedSources.isEmpty {
-                    CitationChips(citations: message.citedSources, open: open)
+                if !cited.isEmpty {
+                    CitationChips(citations: cited, open: open)
                 }
 
-                if !message.citations.isEmpty, !isStreaming {
-                    DisclosureGroup("Sources (\(message.citations.count))", isExpanded: $showSources) {
+                if !citations.isEmpty, !isStreaming {
+                    DisclosureGroup("Sources (\(citations.count))", isExpanded: $showSources) {
                         VStack(alignment: .leading, spacing: 12) {
-                            ForEach(message.citations) { citation in
+                            ForEach(citations) { citation in
                                 SourceRow(citation: citation, cited: message.citedIndexes.contains(citation.index)) {
                                     open(citation)
                                 }
@@ -78,13 +81,14 @@ struct MessageView: View {
         }
     }
 
-    /// Renders inline Markdown and turns "[2]" markers into tappable citation links.
-    static func render(_ text: String) -> AttributedString {
+    /// Renders inline Markdown and turns "[2]" markers into tappable citation links. Only numbers
+    /// of real sources become links: answers also quote rule numbers such as "[645]".
+    static func render(_ text: String, sources: Set<Int>) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var attributed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
         let plain = String(attributed.characters)
         for match in plain.matches(of: /\[(\d+)(?:\s*,\s*\d+)*\]/).reversed() {
-            guard let index = Int(match.output.1) else { continue }
+            guard let index = Int(match.output.1), sources.contains(index) else { continue }
             let start = plain.distance(from: plain.startIndex, to: match.range.lowerBound)
             let length = plain.distance(from: match.range.lowerBound, to: match.range.upperBound)
             let lower = attributed.characters.index(attributed.startIndex, offsetBy: start)

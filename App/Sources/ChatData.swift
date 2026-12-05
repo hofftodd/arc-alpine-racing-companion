@@ -35,7 +35,10 @@ final class Conversation {
             if message.isUser {
                 pendingQuestion = message.text
             } else if let question = pendingQuestion {
-                turns.append(ChatTurn(question: question, answer: message.text))
+                // An error message or a reply cut short by Stop is not an answer to build on.
+                if !message.failed, !message.stopped {
+                    turns.append(ChatTurn(question: question, answer: message.text))
+                }
                 pendingQuestion = nil
             }
         }
@@ -55,6 +58,8 @@ final class ChatMessage {
     /// Quotations in the answer that aren't word for word in its sources.
     var unverifiedQuotes: [String] = []
     var failed: Bool = false
+    /// The official pressed Stop (or left the screen) before the answer finished.
+    var stopped: Bool = false
     var conversation: Conversation?
 
     init(isUser: Bool, text: String, engine: String? = nil, createdAt: Date = .now) {
@@ -70,9 +75,10 @@ final class ChatMessage {
     }
 
     /// Citations the answer referenced, falling back to all sources (search-only results).
-    var citedSources: [Citation] {
-        let all = citations
-        guard !citedIndexes.isEmpty else { return all }
+    /// Takes the decoded citations so a view decodes them once per redraw.
+    func citedSources(in all: [Citation]) -> [Citation] {
+        // A stopped answer never reported what it cited; don't present every source as cited.
+        guard !citedIndexes.isEmpty else { return stopped ? [] : all }
         return citedIndexes.compactMap { i in all.first { $0.index == i } }
     }
 }

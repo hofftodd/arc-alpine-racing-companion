@@ -54,7 +54,7 @@ final class AppModel {
             store = nil
             semanticIndex = nil
             answerService = nil
-            loadError = "The rulebook index is missing or damaged (\(error.localizedDescription)). Rebuild it with ingest/build_index.py."
+            loadError = "The rulebook index is missing or damaged (\(error.localizedDescription)). Rebuild it with scripts/build_resources.sh."
         }
     }
 
@@ -68,12 +68,21 @@ final class AppModel {
                 }
             }
         }
-        if wantsMLX, modelManager.isDownloaded {
-            modelManager.prepare()
+        applyEnginePreference()
+    }
+
+    /// Loads the downloaded model when the chosen engine will use it, and frees its memory when
+    /// it won't (Apple Intelligence or search only is answering).
+    func applyEnginePreference() {
+        if wantsMLX {
+            if modelManager.isDownloaded { modelManager.prepare() }
+        } else {
+            modelManager.unload()
         }
     }
 
-    private var wantsMLX: Bool {
+    /// Whether answers would come from the downloaded model under the current setting.
+    var wantsMLX: Bool {
         switch preference {
         // Apple Intelligence answers as well and about four times faster, so Automatic loads the
         // downloaded model only where Apple Intelligence is unavailable.
@@ -135,8 +144,6 @@ final class AppModel {
     }
 
     func didBecomeActive() {
-        if wantsMLX, modelManager.isDownloaded, modelManager.backend == nil {
-            modelManager.prepare()
-        }
+        applyEnginePreference()
     }
 }

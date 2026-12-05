@@ -15,9 +15,13 @@ let package = Package(
         .library(name: "RulebookMLX", targets: ["RulebookMLX"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/ml-explore/mlx-swift-lm", .upToNextMajor(from: "3.32.3")),
-        .package(url: "https://github.com/huggingface/swift-huggingface", from: "0.13.0"),
-        .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.5"),
+        // Exact versions: a TestFlight build must use the libraries that were tested, not whatever
+        // was released since. To update, change a number here, then re-run the checks in README.md.
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.32.3"),
+        // The same range mlx-swift-lm asks for; named here because ModelManager calls MLX directly.
+        .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.32.3")),
+        .package(url: "https://github.com/huggingface/swift-huggingface", exact: "0.13.0"),
+        .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.3.5"),
     ],
     targets: [
         .target(
@@ -28,6 +32,7 @@ let package = Package(
             name: "RulebookMLX",
             dependencies: [
                 "RulebookKit",
+                .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),

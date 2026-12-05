@@ -47,7 +47,14 @@ struct LibraryView: View {
             // Debounce typing.
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let service = model.answerService, !query.isEmpty else { return }
-            results = (try? await service.search(query, limit: 25, context: model.defaultContext)) ?? []
+            // "Search all documents" means all: the rule sets unticked in Settings apply to
+            // answers, not to looking something up here.
+            var everything = model.defaultContext
+            everything.included = Set(Jurisdiction.allCases)
+            let found = (try? await service.search(query, limit: 25, context: everything)) ?? []
+            // A slower, older search must not replace the results for what is typed now.
+            guard !Task.isCancelled else { return }
+            results = found
         }
     }
 }
