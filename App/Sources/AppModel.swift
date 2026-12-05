@@ -30,8 +30,11 @@ final class AppModel {
     }
 
     init() {
-        preference = UserDefaults.standard.string(forKey: "enginePreference")
+        var chosen = UserDefaults.standard.string(forKey: "enginePreference")
             .flatMap(EnginePreference.init(rawValue:)) ?? .automatic
+        // Chosen before the downloaded model was limited to devices with enough memory for it.
+        if chosen == .mlx, !ModelManager.deviceIsCapable { chosen = .automatic }
+        preference = chosen
         defaultContext = UserDefaults.standard.data(forKey: "defaultContext")
             .flatMap { try? JSONDecoder().decode(AnswerContext.self, from: $0) } ?? .default
 
@@ -89,7 +92,7 @@ final class AppModel {
         // Apple Intelligence answers as well and about four times faster, so Automatic loads the
         // downloaded model only where Apple Intelligence is unavailable.
         case .automatic: ModelManager.deviceIsCapable && !FoundationModelsBackend.isAvailable
-        case .mlx: true
+        case .mlx: ModelManager.deviceIsCapable
         case .apple, .searchOnly: false
         }
     }
@@ -108,8 +111,17 @@ final class AppModel {
         case .automatic:
             if FoundationModelsBackend.isAvailable { return .apple }
             if modelManager.backend != nil { return .mlx }
+            if !ModelManager.deviceIsCapable {
+                // The downloaded model isn't offered here, so don't suggest downloading it.
+                return .searchOnly(reason: FoundationModelsBackend.unavailableReason ?? "Apple Intelligence is unavailable.")
+            }
             return .searchOnly(reason: mlxStatusText)
         }
+    }
+
+    /// The engines offered in Settings: the downloaded model only where the device can run it.
+    var availablePreferences: [EnginePreference] {
+        EnginePreference.allCases.filter { $0 != .mlx || ModelManager.deviceIsCapable }
     }
 
     var backend: (any LLMBackend)? {

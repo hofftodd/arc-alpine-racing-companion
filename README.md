@@ -63,6 +63,8 @@ It runs entirely on your device. No signal on the hill? No problem.
   printed from the viewer.
 - **Quotations are checked.** If an answer puts words in quotation marks that aren't word for
   word in its sources, ARC flags them, so a paraphrase never passes for the rule's text.
+- **Your questions are kept.** Past questions stay in the sidebar, where you can rename or
+  delete them; on iPad and Mac the latest one reopens at launch.
 - **A reference, not a ruling.** Every answer says so: check the cited page, and the Jury
   decides. Answers drawn from medical guidance say they are not medical advice.
 - **Works offline.** Everything, including the language model, runs on the device.
@@ -81,8 +83,8 @@ rather than the model's memory. For the full plain-language explanation, see
 
 | Your device | What you get |
 |---|---|
-| iPhone 15 Pro or newer, M-series iPad or Mac | Full written answers from Apple Intelligence or **Gemma 4 E4B** (a one-time 5.2 GB download in Settings) |
-| Other devices with Apple Intelligence | Written answers from Apple Intelligence |
+| Mac, or an iPhone or iPad with 12 GB of memory or more | Full written answers from Apple Intelligence or **Gemma 4 E4B** (a one-time 5.2 GB download in Settings) |
+| Other devices with Apple Intelligence (iPhone 15 Pro or newer, M-series iPad) | Written answers from Apple Intelligence |
 | Any device running iOS / iPadOS / macOS 26 | Search mode: the most relevant passages with page links |
 
 ## Getting ARC
@@ -130,7 +132,7 @@ brew install xcodegen
 brew install --cask libreoffice     # converts slide decks and Word/Excel forms to PDF
 brew install ocrmypdf               # optional: makes scanned PDFs searchable
 
-scripts/build_resources.sh          # builds App/Resources/rulebook.sqlite (~3 min)
+scripts/build_resources.sh          # builds the index and its search embeddings (~4 min)
 xcodegen generate
 open AlpineRacingCompanion.xcodeproj
 ```

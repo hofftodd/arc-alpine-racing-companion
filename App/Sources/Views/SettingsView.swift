@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
+    @State private var confirmMeteredDownload = false
 
     var body: some View {
         @Bindable var model = model
@@ -14,18 +15,25 @@ struct SettingsView: View {
 
             Section {
                 Picker("Answer engine", selection: $model.preference) {
-                    ForEach(EnginePreference.allCases) { Text($0.label).tag($0) }
+                    ForEach(model.availablePreferences) { Text($0.label).tag($0) }
                 }
                 LabeledContent("In use", value: model.engineName)
             } footer: {
-                Text("Automatic uses Apple Intelligence when it's available. Without it, \(ModelManager.displayName) answers if it's downloaded and this device has enough memory; otherwise you get search only. Everything runs on this device; questions never leave it.")
+                Text(ModelManager.deviceIsCapable
+                    ? "Automatic uses Apple Intelligence when it's available. Without it, \(ModelManager.displayName) answers if it's downloaded; otherwise you get search only. Everything runs on this device; questions never leave it."
+                    : "Automatic uses Apple Intelligence when it's available; otherwise you get search only. Everything runs on this device; questions never leave it.")
             }
 
             Section("\(ModelManager.displayName) model") {
-                modelStatus
-                if !ModelManager.deviceIsCapable {
-                    Text("This device has less than 8 GB of memory, so \(ModelManager.displayName) may be slow or be closed by the system. Apple Intelligence is recommended instead.")
+                if ModelManager.deviceIsCapable {
+                    modelStatus
+                } else {
+                    Text("\(ModelManager.displayName) needs \(ModelManager.requirement). On this device, answers come from Apple Intelligence.")
                         .font(.caption).foregroundStyle(.secondary)
+                    // Downloaded before the limit: let the official get the space back.
+                    if model.modelManager.isDownloaded {
+                        Button("Delete Model (frees \(ModelManager.approximateDownloadSize))", role: .destructive) { confirmDelete = true }
+                    }
                 }
             }
 
@@ -60,8 +68,19 @@ struct SettingsView: View {
         switch manager.state {
         case .notDownloaded:
             Button("Download (\(ModelManager.approximateDownloadSize), Wi-Fi recommended)", systemImage: "arrow.down.circle") {
-                // Keep it in memory only if it will answer questions under the current setting.
-                manager.prepare(keepLoaded: model.wantsMLX)
+                Task {
+                    if await ModelManager.connectionIsMetered() {
+                        confirmMeteredDownload = true
+                    } else {
+                        download()
+                    }
+                }
+            }
+            .confirmationDialog("Download over cellular data?", isPresented: $confirmMeteredDownload, titleVisibility: .visible) {
+                Button("Download \(ModelManager.approximateDownloadSize)") { download() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This connection is cellular, a hotspot or in Low Data Mode. The model is \(ModelManager.approximateDownloadSize); Wi-Fi is recommended.")
             }
         case .downloading(let progress):
             ProgressView(value: progress) { Text("Downloading…") }
@@ -80,6 +99,11 @@ struct SettingsView: View {
             Button("Try Again") { manager.prepare() }
             if manager.isDownloaded { deleteButton }
         }
+    }
+
+    private func download() {
+        // Keep it in memory only if it will answer questions under the current setting.
+        model.modelManager.prepare(keepLoaded: model.wantsMLX)
     }
 
     private var deleteButton: some View {

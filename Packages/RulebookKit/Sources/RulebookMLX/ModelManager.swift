@@ -4,8 +4,13 @@ import MLX
 import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
+import Network
 import Observation
 import Tokenizers
+
+#if os(iOS)
+    import UIKit
+#endif
 
 /// Downloads, stores, loads and unloads the Gemma 4 E4B weights.
 ///
@@ -32,9 +37,19 @@ public final class ModelManager {
     public nonisolated static let displayName = "Gemma 4 E4B"
     public static let approximateDownloadSize = "5.2 GB"
 
-    /// Gemma 4 E4B needs about 5 GB of RAM while running; below this, use Apple's model instead.
-    /// Devices sold as 8 GB report a little less than 8 GiB, so the threshold is 7.
-    public static let minimumMemory: UInt64 = 7 * 1_073_741_824
+    /// Gemma 4 E4B needs about 5 GB of RAM while running. A Mac with 8 GB manages, because macOS
+    /// can swap. An iPhone or iPad can't: at 8 GB iOS closes the app, and those devices have Apple
+    /// Intelligence anyway, so there Gemma needs 12 GB. Devices report a little less memory than
+    /// they are sold with, hence 7 and 11.
+    #if os(macOS)
+        public static let minimumMemory: UInt64 = 7 * 1_073_741_824
+    #else
+        public static let minimumMemory: UInt64 = 11 * 1_073_741_824
+    #endif
+    /// For the Settings note on devices below the minimum.
+    public static let requirement = "a Mac, or an iPhone or iPad with at least 12 GB of memory"
+    /// Free space needed to download: the weights plus room to finish writing them.
+    static let requiredFreeSpace: Int64 = 6_500_000_000
     /// Memory MLX may keep for reuse between answers; without a limit the cache grows with every
     /// prompt and iOS closes the app.
     private static let cacheLimit = 256 * 1024 * 1024
@@ -65,6 +80,23 @@ public final class ModelManager {
     }
 
     public var isDownloaded: Bool { localSnapshot != nil }
+
+    /// True on cellular data, a personal hotspot or in Low Data Mode, where a 5 GB download
+    /// deserves a second look.
+    public nonisolated static func connectionIsMetered() async -> Bool {
+        for await path in NWPathMonitor() {
+            return path.isExpensive || path.isConstrained
+        }
+        return false
+    }
+
+    struct NotEnoughSpace: LocalizedError {
+        let free: Int64
+        var errorDescription: String? {
+            let format = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+            return "Not enough free space: the download needs about \(format(ModelManager.requiredFreeSpace)), and \(format(free)) is free."
+        }
+    }
 
     /// The backend, once the model is loaded.
     public var backend: MLXBackend? {
@@ -141,6 +173,23 @@ public final class ModelManager {
         values.isExcludedFromBackup = true
         var directory = storageDirectory
         try? directory.setResourceValues(values)
+
+        // Fail now, with a reason, rather than after several gigabytes.
+        if let free = try? storageDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free < Self.requiredFreeSpace
+        {
+            throw NotEnoughSpace(free: free)
+        }
+
+        // The download stops if the device goes to sleep, so keep it awake until it's done.
+        #if os(iOS)
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer { UIApplication.shared.isIdleTimerDisabled = false }
+        #else
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled], reason: "Downloading the \(Self.displayName) model")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+        #endif
 
         let hub = HubClient(cache: HubCache(cacheDirectory: storageDirectory))
         let recorder = SnapshotRecorder(upstream: #hubDownloader(hub))

@@ -131,7 +131,7 @@ says so, so you know to check the page.
 | Model | Where it runs | Notes |
 |---|---|---|
 | **Apple Intelligence** (first choice) | Devices with Apple Intelligence turned on | No download, and the fastest (an answer in 2–4 seconds). It reads fewer passages (about 2,000 words). |
-| **Gemma 4 E4B** (open model from Google, via Apple's MLX) | iPhone 15 Pro or newer, M-series iPad and Mac | Used when Apple Intelligence isn't available. Reads more passages at once (about 4,000–7,500 words' worth, depending on device memory). A one-time 5.2 GB download, then it works offline. |
+| **Gemma 4 E4B** (open model from Google, via Apple's MLX) | Macs, and iPhones and iPads with 12 GB of memory or more | Used when Apple Intelligence isn't available. Reads more passages at once (about 4,000–7,500 words' worth, depending on device memory). A one-time 5.2 GB download, then it works offline. |
 | **Search only** | Every device | No written answer; shows the most relevant passages with page links. |
 
 **How the models were chosen.** Five small open models and Apple Intelligence answered the

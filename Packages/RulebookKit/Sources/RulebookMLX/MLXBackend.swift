@@ -17,7 +17,7 @@ public struct MLXBackend: LLMBackend {
         // excerpts were filler (concussion fact sheets in a re-run answer), so even Macs stop at 12.
         let gigabytes = physicalMemory / 1_073_741_824
         switch gigabytes {
-        case ..<9: (promptTokenBudget, maxExcerpts) = (5_000, 8)  // iPhone 15 Pro, 16 Pro (8 GB)
+        case ..<9: (promptTokenBudget, maxExcerpts) = (5_000, 8)  // 8 GB Mac
         case ..<17: (promptTokenBudget, maxExcerpts) = (8_000, 10)  // iPhone 17 Pro (12 GB), iPad Pro, 16 GB Mac
         default: (promptTokenBudget, maxExcerpts) = (10_000, 12)
         }
