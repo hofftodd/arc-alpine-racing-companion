@@ -23,3 +23,38 @@ def test_echo_score():
 
 def test_topical_stems_drop_generic_words():
     assert ev.topical_stems(ev.terms("What timing system should be used?")) == {"timin", "syste"}
+
+
+def test_rule_numbers_in_questions():
+    assert ev.rule_numbers("What do rule 614 and 614.2 say about 1500 meters?") == ["614", "614.2"]
+    assert ev.rule_numbers("Is 2026 a valid season?") == []
+    assert ev.rule_numbers("Compare U601.4.2.3 with §4.2.5 and art. 7.1") == ["U601.4.2.3", "4.2.5", "7.1"]
+
+
+def test_years_and_long_numbers_are_not_cited_rules():
+    text = "Helmet rules changed, see ACR 2026 and rule 6011. Helmet standards are in [1260.1]."
+    assert ev.cited_rules_near(text, ev.terms("helmet rules"), 2) == ["1260.1"]
+
+
+def test_pinning_keeps_the_ranked_order():
+    scores = {1: 1.0, 2: 0.5, 3: 0.9, 4: 0.6, 5: 0.1}
+    jurisdictions = {1: "usss", 2: "usss", 3: "usss", 4: "oisra", 5: "oisra"}
+    # Passage 2 sits after 1 on purpose (the rule it cites) though 3 scores higher.
+    assert ev.pin_governing([1, 2, 3, 4, 5], scores, jurisdictions, "oisra", 3) == [1, 2, 4]
+    # A governing passage under half the weakest kept score is not pinned.
+    assert ev.pin_governing([1, 2, 3, 5], scores, jurisdictions, "oisra", 3) == [1, 2, 3]
+    assert ev.pin_governing([1, 2, 3, 4, 5], scores, jurisdictions, None, 3) == [1, 2, 3]
+
+
+def test_follow_ups_lean_on_the_previous_question():
+    previous = "How long is inspection?"
+    assert ev.is_follow_up("What about in GS?", previous)
+    assert ev.is_follow_up("Who decides that?", previous)
+    assert ev.is_follow_up("In slalom?", previous)
+    assert not ev.is_follow_up("What about in GS?", None)
+    # Short, but a new topic.
+    assert not ev.is_follow_up("What is a false start?", previous)
+    assert not ev.is_follow_up("What is hiking?", previous)
+    assert not ev.is_follow_up("What does 614.2 say about that?", previous)
+    assert ev.retrieval_query("In slalom?", previous) == "How long is inspection? In slalom?"
+    assert ev.retrieval_query("What is a false start?", previous) == "What is a false start?"

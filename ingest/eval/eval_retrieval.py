@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Measure keyword-retrieval quality (hit@k) against eval/questions.yaml.
+"""Measure retrieval quality (hit@k) against eval/questions.yaml.
 
-A BM25 baseline that mirrors the app's keyword search, document priorities,
-race-context weights and role boosts. The app adds semantic search on top, so
-on-device recall should be at least this good.
+A Python mirror of the app's search (HybridRetriever.swift, QueryParser.swift): rule-number
+lookup, keyword and all-terms passes fused with RRF, document priorities, race-context weights,
+role boosts, question echo, citation following and governing-rule pinning. Only the semantic
+list is left out (it needs Apple's embedder). ingest/tests/test_swift_parity.py fails when a
+constant here differs from the Swift source, so change both together.
+
+Exits 1 when any graded question misses.
 
 Usage: python3 ingest/eval/eval_retrieval.py --db App/Resources/rulebook.sqlite [-k 5] [-v]
 """
@@ -24,10 +28,15 @@ STUDY_GUIDE_QUESTIONS = Path(__file__).resolve().parents[1] / "library/eval/stud
 STOPWORDS = set(
     "a about an and are as at be by can could do does for from how i if in is it its me my of on or our should so "
     "that the their there they this to us was we what when where which who why will with would you your rule rules "
-    "too very also just not than then much many more most any all".split()
+    "too very also just not than then much many more most all".split()
 )
-ABBREVIATIONS = {"td": "technical delegate", "dnf": "did not finish", "dns": "did not start", "dsq": "disqualified",
-                 "gs": "giant slalom", "sl": "slalom", "dh": "downhill", "hs": "high school"}
+ABBREVIATIONS = {  # QueryParser.abbreviations
+    "td": "technical delegate", "dnf": "did not finish", "dns": "did not start", "dsq": "disqualified",
+    "dq": "disqualified", "gs": "giant slalom", "sl": "slalom", "dh": "downhill", "ac": "alpine combined",
+    "coc": "chief of course", "cor": "chief of race", "osira": "oisra", "hs": "high school",
+    "tdtr": "technical report", "eet": "equivalent electronic time",
+    "maapp": "minor athlete abuse prevention policy",
+}
 # Keep in sync with RaceContext / OfficialRole in Packages/RulebookKit/Sources/RulebookKit/AnswerContext.swift.
 CONTEXT_WEIGHTS = {
     "oisra": {"oisra": 2.5, "usss": 1.0, "fis": 0.9, "reference": 1.0},
@@ -36,7 +45,16 @@ CONTEXT_WEIGHTS = {
     None: {"oisra": 0.6, "usss": 1.0, "fis": 1.0, "reference": 1.0},
 }
 ROLE_BOOST = 1.4
-PRECISION_WEIGHT = 1.0  # all-terms keyword pass; HybridRetriever uses the same weight
+# HybridRetriever's fusion: weight of each ranked list, RRF constant, candidates per list.
+EXPLICIT_RULE_WEIGHT = 3.0  # "what does 614.2 say?"
+KEYWORD_WEIGHT = 1.0
+PRECISION_WEIGHT = 0.5      # all-terms keyword pass
+RRF_K = 60
+CANDIDATES = 40
+EXPLICIT_RULE_LIMIT = 6
+BM25_WEIGHTS = "4.0, 3.0, 1.0, 2.0, 1.0"  # rule_number, heading, breadcrumb, rule_refs, text
+PINNED_GOVERNING = 2        # governing-rule-set passages kept in the results when relevant
+PIN_MINIMUM_SHARE = 0.5     # ...if they score at least this share of the weakest kept passage
 # Words that say nothing about the topic; questions left with fewer than two other
 # terms ("What timing system should be used?") are too vague to grade on their own.
 GENERIC = set("use used using available being get given there any some one need needs needed required allowed".split())
@@ -56,6 +74,9 @@ DISCIPLINES = {
 
 def disciplines(text: str) -> set[str]:
     return {name for name, pattern in DISCIPLINES.items() if pattern.search(text)}
+
+
+ECHO_CANDIDATES = 40       # top passages checked for an echo
 ECHO_MIN = 0.6             # Jaccard similarity for "this passage asks the same question"
 ECHO_PROMOTE = 2           # passages moved to the front when they echo the question
 
@@ -115,7 +136,7 @@ def terms(question: str) -> list[str]:
     text = question.lower()
     for spelling, term in SPELLINGS:
         text = spelling.sub(term, text)
-    for raw in re.findall(r"[a-z0-9]+", text):
+    for raw in re.findall(r"[^\W_]+", text):  # letters and digits, as Swift's isLetter / isNumber
         # Keep the abbreviation itself too: documents use both "GS" and "Giant Slalom".
         for t in ([raw] + ABBREVIATIONS[raw].split()) if raw in ABBREVIATIONS else [raw]:
             if len(t) > 1 and t not in STOPWORDS and t not in out:
@@ -131,24 +152,62 @@ ROLE_TERMS = {  # OfficialRole.searchTerms
 }
 
 
+COLUMNS = ("c.id, d.slug, d.priority, d.jurisdiction, coalesce(d.roles, ''), c.page_start, c.page_end,"
+           " c.heading, coalesce(c.rule_refs, ''), coalesce(c.breadcrumb, '')")
+
+
 def _keyword(db: sqlite3.Connection, expression: str) -> list[tuple]:
     return db.execute(
-        "SELECT c.id, d.slug, d.priority, d.jurisdiction, coalesce(d.roles, ''), c.page_start, c.page_end,"
-        " c.heading, coalesce(c.rule_refs, ''), coalesce(c.breadcrumb, '')"
-        " FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN documents d ON d.id = c.doc_id"
-        " WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts, 4.0, 3.0, 1.0, 2.0, 1.0) LIMIT 40",
+        f"SELECT {COLUMNS} FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid"
+        " JOIN documents d ON d.id = c.doc_id"
+        f" WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts, {BM25_WEIGHTS}) LIMIT {CANDIDATES}",
         (expression,),
     ).fetchall()
 
 
+RULE_NUMBER_IN_QUESTION = re.compile(r"(U?)(\d{3,4}(?:\.\d{1,3}){0,5})")
+SECTION_IN_QUESTION = re.compile(r"(§|[Aa]rt\.?|[Aa]rticle|[Ss]ection)\s*(\d{1,2}(?:\.\d{1,2}){1,4})")
+
+
+def rule_numbers(text: str) -> list[str]:
+    """Mirror of QueryParser.ruleNumbers: "614.2", "rule 601", "U601.4.2.3", "§4.2.5". Bare 3-4
+    digit numbers are distances or years unless dotted, U-prefixed or introduced as a rule."""
+    found: list[str] = []
+    for m in RULE_NUMBER_IN_QUESTION.finditer(text):
+        before = text[m.start() - 1] if m.start() else " "
+        after = text[m.end()] if m.end() < len(text) else " "
+        if before.isdigit() or before == "." or before.isalpha() or after.isdigit():
+            continue
+        number = m.group(1) + m.group(2)
+        prefix = text[:m.start()][-6:].lower()
+        if "." in number or number.startswith("U") or any(w in prefix for w in ("rule", "icr", "acr", "§")):
+            found.append(number)
+    found += [m.group(2) for m in SECTION_IN_QUESTION.finditer(text)]
+    return list(dict.fromkeys(found))
+
+
+def _rule_chunks(db: sqlite3.Connection, rule: str) -> list[tuple]:
+    """Mirror of RulebookStore.chunks(forRule:): the rule and its subsections, then passages citing it."""
+    bare = rule[1:] if rule.startswith("U") else rule
+    return db.execute(
+        "WITH numbered AS (SELECT chunk_id FROM toc WHERE number IN (?1, ?2) OR number LIKE ?2 || '.%')"
+        f" SELECT {COLUMNS} FROM chunks c JOIN documents d ON d.id = c.doc_id"
+        " WHERE c.id IN numbered"
+        "    OR c.rule_refs LIKE '% ' || ?1 || ' %' OR c.rule_refs LIKE '% ' || ?1 || '.%'"
+        "    OR c.rule_refs LIKE '% ' || ?2 || ' %' OR c.rule_refs LIKE '% U' || ?2 || ' %'"
+        f" ORDER BY c.id IN numbered DESC, c.id LIMIT {EXPLICIT_RULE_LIMIT}",
+        (rule, bare),
+    ).fetchall()
+
+
 def search_hits(db: sqlite3.Connection, question: str, k: int, context: str | None, role: str | None) -> list[tuple]:
-    """Top-k (slug, page_start, page_end, heading, rule_refs), fused the way HybridRetriever does:
-    an any-term keyword list (plus role terms) and an all-terms precision list, combined with RRF."""
+    """Top-k (slug, page_start, page_end, heading, rule_refs, chunk id), ranked the way
+    HybridRetriever.retrieve does (without the semantic list)."""
     words = terms(question)
-    if not words:
-        return []
+    lists = [([row for rule in rule_numbers(question) for row in _rule_chunks(db, rule)], EXPLICIT_RULE_WEIGHT)]
     broad = words + [t for t in ROLE_TERMS.get(role or "", []) if t not in words]
-    lists = [(_keyword(db, " OR ".join(fts_term(t) for t in broad)), 1.0)]
+    if broad:
+        lists.append((_keyword(db, " OR ".join(fts_term(t) for t in broad)), KEYWORD_WEIGHT))
     key_terms = [t for t in words if t not in GENERIC]
     if len(key_terms) > 1:
         lists.append((_keyword(db, " AND ".join(fts_term(t) for t in key_terms)), PRECISION_WEIGHT))
@@ -156,9 +215,10 @@ def search_hits(db: sqlite3.Connection, question: str, k: int, context: str | No
     asked = disciplines(question)
     fused: dict[int, float] = {}
     info: dict[int, tuple] = {}
+    jurisdictions: dict[int, str] = {}
     for ranked, list_weight in lists:
         for rank, (cid, slug, priority, jurisdiction, roles, start, end, heading, refs, crumb) in enumerate(ranked):
-            fused[cid] = fused.get(cid, 0) + list_weight / (60 + rank + 1)
+            fused[cid] = fused.get(cid, 0) + list_weight / (RRF_K + rank + 1)
             weight = priority * weights.get(jurisdiction, 1.0) * (ROLE_BOOST if role and f" {role} " in roles else 1)
             if heading and len(key_terms) > 1 and all(t[:5] in heading.lower() for t in key_terms):
                 weight *= HEADING_COVER_BOOST
@@ -166,11 +226,63 @@ def search_hits(db: sqlite3.Connection, question: str, k: int, context: str | No
             if asked and named and not named & asked:
                 weight *= OTHER_DISCIPLINE_PENALTY
             info[cid] = (weight, (slug, start, end, heading, refs, cid))
+            jurisdictions[cid] = jurisdiction
     scores = {cid: fused[cid] * info[cid][0] for cid in fused}
     ranked = sorted(scores, key=lambda cid: (-scores[cid], cid))
     ranked = promote_echoes(db, ranked, words)
-    ranked = follow_citations(db, ranked, scores, info, words, context)
-    return [info[cid][1] for cid in ranked[:k]]
+    ranked = follow_citations(db, ranked, scores, info, words, context, jurisdictions)
+    ranked = pin_governing(ranked, scores, jurisdictions, context, k)
+    return [info[cid][1] for cid in ranked]
+
+
+def pin_governing(ranked: list[int], scores: dict, jurisdictions: dict, governing: str | None, limit: int) -> list[int]:
+    """Mirror of HybridRetriever.pinGoverning: the top `limit`, with the governing rule set's best
+    passages swapped in for the last non-governing ones when fewer than PINNED_GOVERNING made it.
+    The order is kept (echoes first, each cited rule after its citing passage), and a governing
+    passage is pinned only if it scored at least PIN_MINIMUM_SHARE of the weakest kept passage."""
+    top = ranked[:limit]
+    if not governing or limit <= PINNED_GOVERNING:
+        return top
+    present = sum(jurisdictions[cid] == governing for cid in top)
+    if present >= PINNED_GOVERNING:
+        return top
+    floor = PIN_MINIMUM_SHARE * min((scores[cid] for cid in top), default=0)
+    extra = [cid for cid in ranked[limit:] if jurisdictions[cid] == governing and scores[cid] >= floor]
+    for cid in extra[:PINNED_GOVERNING - present]:
+        replaceable = [i for i, kept in enumerate(top) if jurisdictions[kept] != governing]
+        if replaceable:
+            del top[replaceable[-1]]
+        top.append(cid)
+    return top
+
+
+FOLLOW_UP_LEADS = ("what about", "how about", "and ", "also", "same", "what if", "does that", "is that",
+                   "what happens then")
+FOLLOW_UP_REFERENCES = {"it", "that", "this", "they", "them", "those"}
+FOLLOW_UP_MAX_WORDS = 12
+STANDALONE_LEADS = ("what is", "what are", "what's", "who is", "who are", "define", "explain")
+
+
+def is_follow_up(question: str, previous: str | None) -> bool:
+    """Mirror of AnswerService.isFollowUp: a question that leans on the one before it ("What about in
+    GS?", "Who decides that?", "In slalom?"). A short question on a new topic stands on its own."""
+    if not previous:
+        return False
+    lower = question.lower()
+    if lower.startswith(FOLLOW_UP_LEADS):
+        return True
+    if rule_numbers(question):
+        return False
+    words = re.findall(r"[^\W_]+", lower)
+    if len(words) <= FOLLOW_UP_MAX_WORDS and FOLLOW_UP_REFERENCES & set(words):
+        return True
+    # Too little to search for on its own ("In slalom?", "Why?"), unless it asks what a word means.
+    return len(topical_stems(terms(question))) < 2 and not lower.startswith(STANDALONE_LEADS)
+
+
+def retrieval_query(question: str, previous: str | None) -> str:
+    """What AnswerService searches for: a follow-up also carries the previous question's terms."""
+    return f"{previous} {question}" if is_follow_up(question, previous) else question
 
 
 FOLLOW_TOP = 5          # passages whose cited rules are fetched
@@ -178,8 +290,10 @@ FOLLOW_PER_PASSAGE = 2  # cited rules fetched per passage
 FOLLOW_FACTOR = 0.95    # a cited rule ranks just below the passage that cites it
 
 
-RULE_IN_TEXT = re.compile(r"\[([^\]]{3,200})\]|\b(?:ICR|ACR|art\.?|[Rr]ule)\s+(U?\d{3}(?:\.\d{1,3}){0,5})")
-NUMBER = re.compile(r"(?<![\d.])U?\d{3}(?:\.\d{1,3}){0,5}(?![\d])")
+# Three or four digits and no digit after, so "ACR 2026" is the year (dropped by the range check
+# below), not rule 202.
+RULE_IN_TEXT = re.compile(r"\[([^\]]{3,200})\]|\b(?:ICR|ACR|art\.?|[Rr]ule)\s+(U?\d{3,4}(?:\.\d{1,3}){0,5})(?!\d)")
+NUMBER = re.compile(r"(?<![\d.])U?\d{3,4}(?:\.\d{1,3}){0,5}(?!\d)")
 
 
 def cited_rules_near(text: str, words: list[str], limit: int) -> list[str]:
@@ -211,7 +325,7 @@ def promote_echoes(db: sqlite3.Connection, ranked: list[int], words: list[str]) 
     question to the front, so the rule they cite is followed into the top results."""
     question = topical_stems(words)
     echoes = []
-    for position, cid in enumerate(ranked[:40]):
+    for position, cid in enumerate(ranked[:ECHO_CANDIDATES]):
         (text,) = db.execute("SELECT text FROM chunks WHERE id = ?", (cid,)).fetchone()
         score = echo_score(text, question)
         if score >= ECHO_MIN:
@@ -221,7 +335,7 @@ def promote_echoes(db: sqlite3.Connection, ranked: list[int], words: list[str]) 
 
 
 def follow_citations(db: sqlite3.Connection, ranked: list[int], scores: dict, info: dict, words: list[str],
-                     context: str | None = None) -> list[int]:
+                     context: str | None = None, jurisdictions: dict | None = None) -> list[int]:
     """Mirror of HybridRetriever.followCitations: study guides and manuals cite rules as
     "[623.1.1]". Insert each cited rule's own passage (ACR, or ICR for FIS races) directly
     after the passage that cites it, so the model sees the rule text next to the explanation."""
@@ -246,6 +360,9 @@ def follow_citations(db: sqlite3.Connection, ranked: list[int], scores: dict, in
                 if target not in out:
                     out.append(target)
                     info[target] = (1.0, (slug, start, end, heading, rrefs, target))
+                    scores[target] = scores[cid] * FOLLOW_FACTOR
+                    if jurisdictions is not None:
+                        jurisdictions[target] = jurisdiction
     return out
 
 
@@ -257,7 +374,8 @@ def question_hit(db: sqlite3.Connection, item: dict, k: int) -> tuple[bool, list
     """An everyday question is a hit when an `expect` document is in the top k and, if the question
     names a `heading`, that document's passage has it: a table question must find the transcribed
     table, not the page whose extracted text scrambles it."""
-    found = search_hits(db, item["q"], k, item.get("context"), item.get("role"))
+    query = retrieval_query(item["q"], item.get("after"))
+    found = search_hits(db, query, k, item.get("context"), item.get("role"))
     want = item.get("heading", "").lower()
     ok = any(slug in item["expect"] and want in (heading or "").lower() for slug, _, _, heading, *_ in found)
     return ok, [slug for slug, *_ in found]
@@ -349,13 +467,16 @@ def main() -> int:
               f" ({c['not_in_rulebooks']} cite only rules not in the bundled rulebooks)\n")
     questions = yaml.safe_load(args.questions.read_text())["questions"]
     hits = 0
+    failed = False
+    if args.study_guides:
+        failed = bool(r["misses"] or c["misses"] or wide["misses"])
     for item in questions:
         ok, found = question_hit(db, item, args.k)
         hits += ok
         if args.verbose or not ok:
             print(f"{'HIT ' if ok else 'MISS'} {item['q']!r} -> {found}")
     print(f"\nhit@{args.k}: {hits}/{len(questions)} = {hits / max(1, len(questions)):.0%}")
-    return 0
+    return 1 if failed or hits < len(questions) else 0
 
 
 if __name__ == "__main__":

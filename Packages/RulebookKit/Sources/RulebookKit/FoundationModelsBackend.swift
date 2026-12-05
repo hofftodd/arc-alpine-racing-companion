@@ -48,6 +48,8 @@ public struct FoundationModelsBackend: LLMBackend {
                         emitted = text
                     }
                     continuation.finish()
+                } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+                    continuation.finish(throwing: ContextOverflow())
                 } catch {
                     continuation.finish(throwing: error)
                 }

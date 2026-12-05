@@ -4,6 +4,8 @@
 # fis) and `role` (catalog role id) mirror the app's race-context and role pickers.
 # Optional `heading` must appear in the expected document's passage heading: use it for
 # tables, so the hit is the transcribed table rather than the scrambled PDF text.
+# Optional `after` is the question asked just before in the same conversation: the app searches a
+# follow-up ("What about in super G?") together with it, and a new topic on its own.
 # Add questions you hear on the hill; aim to keep hit@5 above 80%.
 questions:
   # Jury and officials
@@ -126,3 +128,17 @@ questions:
     expect: [sg-referee, sg-chief-of-race, aom-11-officials-program, safesport-code, ppt-intro-ski-racing]
   - q: How do I appeal a failing exam grade?
     expect: [ao-exam-appeal, aom-11-officials-program]
+  # Second questions in a conversation
+  - q: What is a false start?
+    after: What should an official do if they suspect a concussion?
+    expect: [sg-referee, ppt-referee, oisra-alpine-race-rules, usa-alpine-competition-guide]
+  - q: What are the helmet rules?
+    after: How is the race penalty calculated?
+    expect: [fis-equipment-specs, usa-equipment-regulations, ppt-referee, ppt-chief-of-race, usa-alpine-competition-guide]
+  - q: What about in super G?
+    after: What is the maximum vertical drop for U16 giant slalom?
+    heading: Super G (SG) course setting specifications
+    expect: [usa-course-setting-specs, usa-alpine-competition-guide]
+  - q: Who decides that?
+    after: When can a competitor get a re-run?
+    expect: [sg-referee, ppt-referee, aom-03-rules-jury-td, oisra-alpine-race-rules, usa-alpine-competition-guide]

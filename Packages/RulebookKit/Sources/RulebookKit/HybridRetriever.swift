@@ -7,15 +7,28 @@ public final class HybridRetriever: Sendable {
     public let store: RulebookStore
     public let semantic: SemanticIndex?
 
+    // These numbers are mirrored in ingest/eval/eval_retrieval.py, which scores the ranking against
+    // the real documents; ingest/tests/test_swift_parity.py fails when the two differ.
+
     /// RRF constant; 60 is the standard value from the original paper.
     private let rrfK = 60.0
     private let candidatesPerSource = 40
-    /// Passages from the governing rule set kept in the results whenever any are relevant.
+    /// Weight of each ranked list in the fusion: a rule number in the question ("what does 614.2
+    /// say?"), the keyword search, and the stricter all-terms pass. See also `semanticWeight`.
+    private let explicitRuleWeight = 3.0
+    private let keywordWeight = 1.0
+    private let precisionWeight = 0.5
+    private let explicitRuleLimit = 6
+    /// Passages from the governing rule set kept in the results whenever any are relevant
+    /// enough: at least this share of the weakest kept passage's score.
     private let pinnedGoverning = 2
+    private let pinMinimumShare = 0.5
     /// Citation following: the top passages' cited rules, inserted right after them.
     private let followTop = 5
     private let followPerPassage = 2
+    private let followFactor = 0.95
     /// Question echo: passages asking (almost) the user's exact question move to the front.
+    private let echoCandidates = 40
     private let echoMinimum = 0.6
     private let echoPromote = 2
     /// A heading that contains every topical term of the question ("FIS Homologated Gate Panels").
@@ -50,18 +63,22 @@ public final class HybridRetriever: Sendable {
         }
 
         // 1. Explicit rule references ("what does 614.2 say?") go straight to that rule.
-        let explicit = try QueryParser.ruleNumbers(in: question).flatMap { try store.chunks(forRule: $0, limit: 6) }
-        add(explicit, weight: 3)
+        let explicit = try QueryParser.ruleNumbers(in: question).flatMap {
+            try store.chunks(forRule: $0, limit: explicitRuleLimit)
+        }
+        add(explicit, weight: explicitRuleWeight)
 
         // 2. Keyword search, nudged toward the asker's role.
         let keyword = try store.keywordSearch(
             matchExpression: QueryParser.ftsExpression(for: question, extraTerms: context.role.searchTerms),
             limit: candidatesPerSource)
-        add(keyword.map(\.chunk), weight: 1)
+        add(keyword.map(\.chunk), weight: keywordWeight)
 
         // 3. Precision pass: passages containing every topical term of the question.
         if let allTerms = QueryParser.ftsAllTermsExpression(for: question) {
-            add(try store.keywordSearch(matchExpression: allTerms, limit: candidatesPerSource).map(\.chunk), weight: 0.5)
+            add(
+                try store.keywordSearch(matchExpression: allTerms, limit: candidatesPerSource).map(\.chunk),
+                weight: precisionWeight)
         }
 
         // 4. Semantic search, if the embedding index is ready.
@@ -105,7 +122,7 @@ public final class HybridRetriever: Sendable {
     func promoteEchoes(_ ranked: [SearchHit], words: [String]) -> [SearchHit] {
         let question = QueryParser.topicalStems(words)
         var echoes: [(score: Double, position: Int)] = []
-        for (position, hit) in ranked.prefix(40).enumerated() {
+        for (position, hit) in ranked.prefix(echoCandidates).enumerated() {
             let score = Self.echoScore(hit.chunk.text, question: question)
             if score >= echoMinimum { echoes.append((score, position)) }
         }
@@ -147,7 +164,7 @@ public final class HybridRetriever: Sendable {
                 guard let chunk = try? store.ruleChunk(number: rule, prefer: prefer, included: context.included),
                     seen.insert(chunk.id).inserted
                 else { continue }
-                out.append(SearchHit(chunk: chunk, score: hit.score * 0.95))
+                out.append(SearchHit(chunk: chunk, score: hit.score * followFactor))
             }
         }
         return out
@@ -157,9 +174,11 @@ public final class HybridRetriever: Sendable {
     // after "?": study guides put the answer's rule after the question ("…Referees? [601.3]").
     private static let sentenceBreak = try! NSRegularExpression(
         pattern: #"(?<=[.!\]])\s+(?=[A-Z])|\s(?=[a-z]\.\s)|\s(?=\d{1,2}\.\s)"#)
+    // Three or four digits and no digit after: "ACR 2026" is a year (the range check below drops
+    // it), not rule 202, and the 1200s are real rules.
     private static let citation = try! NSRegularExpression(
-        pattern: #"\[([^\]]{3,200})\]|\b(?:ICR|ACR|art\.?|[Rr]ule)\s+(U?\d{3}(?:\.\d{1,3}){0,5})"#)
-    private static let ruleNumber = try! NSRegularExpression(pattern: #"(?<![\d.])U?\d{3}(?:\.\d{1,3}){0,5}(?![\d])"#)
+        pattern: #"\[([^\]]{3,200})\]|\b(?:ICR|ACR|art\.?|[Rr]ule)\s+(U?\d{3,4}(?:\.\d{1,3}){0,5})(?!\d)"#)
+    private static let ruleNumber = try! NSRegularExpression(pattern: #"(?<![\d.])U?\d{3,4}(?:\.\d{1,3}){0,5}(?!\d)"#)
 
     /// Rules cited in the sentences of `text` most similar to the question (Jaccard over topical
     /// stems; question sentences win ties). Mirrors cited_rules_near in eval_retrieval.py.
@@ -210,8 +229,12 @@ public final class HybridRetriever: Sendable {
         return Array(out.prefix(limit))
     }
 
-    /// Takes the top `limit` hits, making sure the governing rule set's best passages are
-    /// among them (when any matched at all), so "OISRA supersedes" can actually be applied.
+    /// Takes the top `limit` hits, making sure the governing rule set's best passages are among
+    /// them, so "OISRA supersedes" can actually be applied. The order is kept: echoes stay first
+    /// and each cited rule stays right after the passage that cites it. A governing passage is
+    /// pinned only if it scored at least `pinMinimumShare` of the weakest kept passage, so a
+    /// barely matching one doesn't take a place from a relevant one. Mirrors pin_governing in
+    /// eval_retrieval.py.
     func pinGoverning(_ ranked: [SearchHit], governing: Jurisdiction?, limit: Int) -> [SearchHit] {
         var top = Array(ranked.prefix(limit))
         guard let governing, limit > pinnedGoverning else { return top }
@@ -220,7 +243,10 @@ public final class HybridRetriever: Sendable {
         }
         let present = top.filter(isGoverning).count
         guard present < pinnedGoverning else { return top }
-        let extra = ranked.dropFirst(limit).filter(isGoverning).prefix(pinnedGoverning - present)
+        let floor = pinMinimumShare * (top.map(\.score).min() ?? 0)
+        let extra = ranked.dropFirst(limit)
+            .filter { isGoverning($0) && $0.score >= floor }
+            .prefix(pinnedGoverning - present)
         for hit in extra {
             // Replace the lowest-ranked non-governing hit.
             if let index = top.lastIndex(where: { !isGoverning($0) }) {
@@ -228,6 +254,6 @@ public final class HybridRetriever: Sendable {
             }
             top.append(hit)
         }
-        return top.sorted { $0.score > $1.score }
+        return top
     }
 }

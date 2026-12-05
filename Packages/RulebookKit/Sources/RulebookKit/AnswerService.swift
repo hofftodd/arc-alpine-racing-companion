@@ -72,9 +72,9 @@ public final class AnswerService: Sendable {
                     let query = [previous?.question, question].compactMap { $0 }.joined(separator: " ")
                     let hits = try await retriever.retrieve(query, limit: backend.maxExcerpts, context: context)
                     let instructions = Self.instructions(for: context)
-                    let (prompt, citations) = buildPrompt(
-                        question: question, previous: previous, hits: hits, context: context,
-                        budget: backend.promptTokenBudget - TokenEstimate.tokens(in: instructions))
+                    let budget = backend.promptTokenBudget - TokenEstimate.tokens(in: instructions)
+                    var (prompt, citations) = buildPrompt(
+                        question: question, previous: previous, hits: hits, context: context, budget: budget)
                     continuation.yield(.sources(citations))
 
                     guard !citations.isEmpty else {
@@ -85,9 +85,21 @@ public final class AnswerService: Sendable {
                     }
 
                     var full = ""
-                    for try await delta in backend.stream(instructions: instructions, prompt: prompt) {
-                        full += delta
-                        continuation.yield(.text(delta))
+                    do {
+                        for try await delta in backend.stream(instructions: instructions, prompt: prompt) {
+                            full += delta
+                            continuation.yield(.text(delta))
+                        }
+                    } catch is ContextOverflow where full.isEmpty {
+                        // The token estimate was too low for this text. Try once more with half
+                        // the excerpts rather than fail; the sources are sent again to match.
+                        (prompt, citations) = buildPrompt(
+                            question: question, previous: previous, hits: hits, context: context, budget: budget / 2)
+                        continuation.yield(.sources(citations))
+                        for try await delta in backend.stream(instructions: instructions, prompt: prompt) {
+                            full += delta
+                            continuation.yield(.text(delta))
+                        }
                     }
                     let valid = Set(citations.map(\.index))
                     continuation.yield(.finished(
@@ -128,7 +140,11 @@ public final class AnswerService: Sendable {
             if cost > remaining {
                 // Always include at least one excerpt, trimmed to fit.
                 guard citations.isEmpty, remaining > 100 else { break }
-                body = String(body.prefix((remaining - TokenEstimate.tokens(in: header)) * 4))
+                let room = remaining - TokenEstimate.tokens(in: header) - 2
+                body = String(body.prefix(room * 4))
+                while TokenEstimate.tokens(in: body) > room, !body.isEmpty {
+                    body = String(body.prefix(body.count * 9 / 10))
+                }
                 remaining = 0
             } else {
                 remaining -= cost
@@ -140,17 +156,28 @@ public final class AnswerService: Sendable {
         return (prompt, citations)
     }
 
-    /// Short or pronoun-led questions after an earlier turn are treated as follow-ups,
-    /// so retrieval also uses the earlier question's terms.
+    // Mirrored by is_follow_up in ingest/eval/eval_retrieval.py (checked by test_swift_parity.py).
+    static let followUpLeads = [
+        "what about", "how about", "and ", "also", "same", "what if", "does that", "is that", "what happens then",
+    ]
+    static let followUpReferences: Set<String> = ["it", "that", "this", "they", "them", "those"]
+    static let followUpMaxWords = 12
+    /// Openings of a one-word-topic question that still stands alone: "What is hiking?".
+    static let standaloneLeads = ["what is", "what are", "what's", "who is", "who are", "define", "explain"]
+
+    /// A question that leans on the one before it ("What about in GS?", "Who decides that?",
+    /// "In slalom?"), so retrieval also uses the earlier question's terms. A short question on a
+    /// new topic ("What is a false start?") stands on its own.
     static func isFollowUp(_ question: String, history: [ChatTurn]) -> Bool {
         guard !history.isEmpty else { return false }
         let lower = question.lowercased()
-        let words = lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-        if words.count <= 6 { return true }
-        let leads = ["what about", "how about", "and ", "also", "same", "what if", "does that", "is that", "what happens then"]
-        if leads.contains(where: lower.hasPrefix) { return true }
-        return words.contains { ["it", "that", "this", "they", "them", "those"].contains(String($0)) }
-            && QueryParser.ruleNumbers(in: question).isEmpty && words.count <= 12
+        if followUpLeads.contains(where: lower.hasPrefix) { return true }
+        guard QueryParser.ruleNumbers(in: question).isEmpty else { return false }
+        let words = lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        if words.count <= followUpMaxWords, !followUpReferences.isDisjoint(with: words) { return true }
+        // Too little to search for on its own: "In slalom?", "Why?", "Who decides?".
+        return QueryParser.topicalStems(QueryParser.terms(in: question)).count < 2
+            && !standaloneLeads.contains(where: lower.hasPrefix)
     }
 
     /// Source numbers referenced as [1], [2, 3] or [1][4], in first-mention order.

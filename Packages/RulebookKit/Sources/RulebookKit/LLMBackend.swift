@@ -31,7 +31,21 @@ public enum EnginePreference: String, CaseIterable, Identifiable, Sendable, Coda
     }
 }
 
+/// Thrown by a backend when the prompt didn't fit the model's context window, so the answer
+/// can be retried with fewer excerpts.
+public struct ContextOverflow: Error, Sendable {
+    public init() {}
+}
+
 enum TokenEstimate {
-    /// ~4 characters per token for English prose; deliberately conservative.
-    static func tokens(in text: String) -> Int { (text.utf8.count + 3) / 4 }
+    /// About 4 characters per token for English prose. Rule text is dense with numbers and
+    /// punctuation ("601.4.6.2", "U14/U16"), which tokenizers split into pieces of one or two
+    /// characters, so those count double.
+    static func tokens(in text: String) -> Int {
+        var dense = 0
+        for byte in text.utf8 where byte > 0x20 && !(0x41...0x5A).contains(byte) && !(0x61...0x7A).contains(byte) && byte < 0x80 {
+            dense += 1
+        }
+        return (text.utf8.count + dense + 3) / 4
+    }
 }

@@ -14,6 +14,7 @@ private func fixtureStore() throws -> RulebookStore {
 /// Bag-of-words embedder so semantic search is deterministic in tests.
 private struct HashingEmbedder: TextEmbedder {
     let dimension = 512
+    let identifier = "hashing-test"
     func prepare() async throws {}
     func embed(_ text: String) throws -> [Float] {
         var v = [Float](repeating: 0, count: dimension)
@@ -35,6 +36,30 @@ private struct MockBackend: LLMBackend {
                 c.yield(String(word) + " ")
             }
             c.finish()
+        }
+    }
+}
+
+/// Reports a context overflow on the first prompt, then answers.
+private final class OverflowOnceBackend: LLMBackend, @unchecked Sendable {
+    let displayName = "Overflow once"
+    let promptTokenBudget = 4_000
+    let maxExcerpts = 4
+    private let lock = NSLock()
+    private var calls = 0
+
+    func stream(instructions: String, prompt: String) -> AsyncThrowingStream<String, Error> {
+        let first = lock.withLock {
+            calls += 1
+            return calls == 1
+        }
+        return AsyncThrowingStream { c in
+            if first {
+                c.finish(throwing: ContextOverflow())
+            } else {
+                c.yield("Not allowed [1].")
+                c.finish()
+            }
         }
     }
 }
@@ -215,13 +240,41 @@ private struct MockBackend: LLMBackend {
     }
 
     @Test func crossReferenceIsFollowedButNotShown() {
-        let text = "3. The re-run remains valid if it proves slower than the first (hindered) run, 4. If the claim is"
-            + " unjustified, the competitor is disqualified. (ARC cross-reference: Validity of a Re-Run, see ACR 623.3.1 and ACR 623.3.3.)"
+        let text = "3. A re-run counts even when it is slower than the run that was interfered with, 4. An unjustified claim"
+            + " means disqualification. (ARC cross-reference: Validity of a Re-Run, see ACR 623.3.1 and ACR 623.3.3.)"
         let chunk = RuleChunk(id: 1, documentID: 2, ruleNumber: nil, heading: "Validity of a Re-Run", breadcrumb: nil, level: 0,
                               ruleRefs: [], text: text, pageStart: 0, pageEnd: 0, part: 0)
-        #expect(chunk.documentText.hasSuffix("the competitor is disqualified."))
+        #expect(chunk.documentText.hasSuffix("means disqualification."))
         let words = QueryParser.terms(in: "What happens if a racer gets a re-run?")
         #expect(HybridRetriever.citedRules(near: words, in: text, limit: 2) == ["623.3.1", "623.3.3"])
+    }
+
+    @Test func yearsAndLongNumbersAreNotRules() {
+        // "ACR 2026" is the edition and 6011 is no rule; 1260.1 is a real four-digit rule.
+        let text = "Helmet rules changed, see ACR 2026 and rule 6011. Helmet standards are in [1260.1]."
+        #expect(HybridRetriever.citedRules(near: QueryParser.terms(in: "helmet rules"), in: text, limit: 2) == ["1260.1"])
+    }
+
+    @Test func pinningKeepsTheRankedOrder() throws {
+        let retriever = HybridRetriever(store: try fixtureStore(), semantic: nil)
+        func hit(_ id: Int, document: Int, _ score: Double) -> SearchHit {
+            SearchHit(
+                chunk: RuleChunk(id: id, documentID: document, ruleNumber: nil, heading: nil, breadcrumb: nil, level: 0,
+                                 ruleRefs: [], text: "", pageStart: 0, pageEnd: 0, part: 0),
+                score: score)
+        }
+        // Documents 1 (U.S. guide) and 2 (OISRA). Passage 2 was placed after 1 on purpose (the rule
+        // it cites), though passage 3 scores higher: the order must survive pinning.
+        let ranked = [
+            hit(1, document: 1, 1.0), hit(2, document: 1, 0.5), hit(3, document: 1, 0.9),
+            hit(4, document: 2, 0.6), hit(5, document: 2, 0.1),
+        ]
+        // The OISRA passage replaces the last U.S. one and goes to the end; nothing is re-sorted.
+        #expect(retriever.pinGoverning(ranked, governing: .oisra, limit: 3).map(\.chunk.id) == [1, 2, 4])
+        // A barely matching governing passage (under half the weakest kept score) is not pinned.
+        let weak = [hit(1, document: 1, 1.0), hit(2, document: 1, 0.5), hit(3, document: 1, 0.9), hit(5, document: 2, 0.1)]
+        #expect(retriever.pinGoverning(weak, governing: .oisra, limit: 3).map(\.chunk.id) == [1, 2, 3])
+        #expect(retriever.pinGoverning(ranked, governing: nil, limit: 3).map(\.chunk.id) == [1, 2, 3])
     }
 
     @Test func excludedRulebooksAreNotFollowed() throws {
@@ -279,12 +332,12 @@ private struct MockBackend: LLMBackend {
     }
 
     @Test func flagsQuotationsNotInTheSources() {
-        let source = "The re-run, even if slower than the first (hindered) run, remains valid. The Referee decides."
+        let source = "A second attempt, even when it is slower than the obstructed attempt, still counts. The Referee decides."
         let answer = """
-            The re-run “remains valid only if it proves slower” [1]. The rule says "The re-run, even if slower \
-            than the first ... run, remains valid" [1]. A “short phrase” and “The Referee decides” are fine.
+            The attempt “still counts only when it is slower” [1]. The rule says "A second attempt, even when it is \
+            slower than the ... attempt, still counts" [1]. A “short phrase” and “The Referee decides” are fine.
             """
-        #expect(QuoteCheck.unverified(in: answer, sources: [source]) == ["remains valid only if it proves slower"])
+        #expect(QuoteCheck.unverified(in: answer, sources: [source]) == ["still counts only when it is slower"])
         #expect(QuoteCheck.unverified(in: "No quotes here [1].", sources: [source]).isEmpty)
         #expect(QuoteCheck.unverified(in: #"Mark "DNF" on the Jury Minutes form indicates a "DSQ" [1]."#, sources: [source]).isEmpty)
     }
@@ -339,5 +392,34 @@ private struct MockBackend: LLMBackend {
         #expect(!AnswerService.isFollowUp(
             "Who is responsible for appointing the assistant referee for speed events at a sanctioned race?",
             history: history))
+        // Leaning on the previous question: a pronoun, or too little to search for alone.
+        #expect(AnswerService.isFollowUp("Who decides that?", history: history))
+        #expect(AnswerService.isFollowUp("In slalom?", history: history))
+        // Short, but a new topic.
+        #expect(!AnswerService.isFollowUp("What is a false start?", history: history))
+        #expect(!AnswerService.isFollowUp("What is hiking?", history: history))
+        #expect(!AnswerService.isFollowUp("What does 614.2 say about that?", history: history))
+    }
+
+    @Test func tokenEstimateCountsNumbersAndPunctuationAsDenser() {
+        #expect(TokenEstimate.tokens(in: "601.4.6.2") > TokenEstimate.tokens(in: "abcdefghi"))
+        #expect(TokenEstimate.tokens(in: "") == 0)
+    }
+
+    @Test func retriesWithFewerExcerptsWhenThePromptOverflows() async throws {
+        let service = AnswerService(retriever: HybridRetriever(store: try fixtureStore(), semantic: nil))
+        var sources = 0
+        var text = ""
+        var finished: AnswerEvent?
+        for try await event in service.answer("Can racers ski through gates during inspection?", backend: OverflowOnceBackend()) {
+            switch event {
+            case .sources: sources += 1
+            case .text(let delta): text += delta
+            case .finished: finished = event
+            }
+        }
+        #expect(sources == 2)  // sent again for the shorter prompt
+        #expect(text == "Not allowed [1].")
+        #expect(finished == .finished(cited: [1]))
     }
 }

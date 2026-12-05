@@ -5,6 +5,9 @@ import NaturalLanguage
 /// Turns text into a unit-length vector. Abstracted so tests can use a deterministic embedder.
 public protocol TextEmbedder: Sendable {
     var dimension: Int { get }
+    /// Names the model and its revision. Saved vectors are only reused with the same identifier,
+    /// because a system update can replace the model.
+    var identifier: String { get }
     func prepare() async throws
     func embed(_ text: String) throws -> [Float]
 }
@@ -21,6 +24,7 @@ public final class ContextualTextEmbedder: TextEmbedder, @unchecked Sendable {
     }
 
     public var dimension: Int { model.dimension }
+    public var identifier: String { "\(model.modelIdentifier)-r\(model.revision)" }
 
     public func prepare() async throws {
         if !model.hasAvailableAssets {
@@ -91,12 +95,16 @@ public actor SemanticIndex {
     /// - Parameter cacheDirectory: where vectors are saved, keyed by the index version.
     public init(embedder: any TextEmbedder, cacheDirectory: URL?, indexVersion: String) {
         self.embedder = embedder
-        self.cacheURL = cacheDirectory?.appending(path: "embeddings-\(indexVersion).bin")
+        let model = embedder.identifier.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }
+        self.cacheURL = cacheDirectory?.appending(path: "embeddings-\(indexVersion)-\(model).bin")
     }
 
     /// Loads cached vectors or computes them. Keyword search works while this runs.
     public func build(chunks: [RuleChunk], onProgress: @Sendable (Double) -> Void = { _ in }) async {
+        // A second window asks for the same build; the first one is already on it.
+        if case .building = state { return }
         guard state != .ready else { return }
+        state = .building(progress: 0)
         do {
             try await embedder.prepare()
             dimension = embedder.dimension
