@@ -89,11 +89,22 @@ in the sentence most like your question, the search fetches that rule's own text
 from the ICR for a FIS race) and places it right after the passage that cited it. The model
 then sees both the explanation and the rule itself.
 
+The fingerprints are worked out on the Mac when the library is built and shipped inside the
+app, so search by meaning works from the first launch. They only fit the version of Apple's
+language tools they were made with; if a device has a different version, the app works out
+its own once (about a minute) and keeps them.
+
+It also handles **follow-up questions**. *"What about in super G?"* or *"Who decides that?"*
+only make sense with the question before them, so the app searches for both together. A new
+topic, however short (*"What is a false start?"*), is searched on its own. A reply that failed
+or that you stopped is never treated as the previous answer.
+
 Then it applies **your situation**:
 
 - **Race type.** For an *Oregon High School (OISRA)* race, OISRA rules come first, because
   they supersede U.S. Ski & Snowboard and FIS rules. The best OISRA passages are always
-  included when they're relevant.
+  included when they're relevant (a passage that barely matches doesn't take a place from one
+  that does).
 - **Discipline.** A question that names a discipline (*"How far apart should GS gates be?"*)
   ranks passages about other disciplines, like slalom, lower.
 - **Your role.** A Referee's question ranks the Referee study guide, the Referee clinic
@@ -126,6 +137,10 @@ supplied is dropped, so every link opens a real page. It also checks every quota
 answer against the passages, and if one isn't there word for word, a warning under the answer
 says so, so you know to check the page.
 
+Every answer ends with a reminder that ARC is **a reference, not a ruling**: check the cited
+page, and the Jury decides. When an answer draws on the medical and concussion guidance, the
+reminder says instead that it is not medical advice.
+
 **Which model?** The app picks automatically (you can override it in Settings):
 
 | Model | Where it runs | Notes |
@@ -157,8 +172,8 @@ poorly or didn't work.
 
 - **Updating documents.** Each season, drop the new PDFs into the document library
   (`ingest/library/documents/`, or `ingest/documents/` for your own copies) and run
-  `scripts/build_resources.sh`. The library is rebuilt, and the app refreshes its meaning
-  fingerprints automatically on first launch.
+  `scripts/build_resources.sh`. The library and its meaning fingerprints are rebuilt, and the
+  script stops with an error if any test question no longer finds its answer.
 - **Tables.** PDF text extraction scrambles some tables (like the course-setting
   specifications), so those get a hand-checked text version in the library's `supplements/`.
 - **Cross-references.** Some OISRA sections restate ACR rules without citing them, sometimes
@@ -168,8 +183,13 @@ poorly or didn't work.
 - **Tests.** The project extracts the review questions from the officials' study guides
   (227 of them) and checks that every standalone question retrieves a passage that answers
   it (100%), and that when a guide cites a rule for a question, that rule's text from the
-  ACR/ICR comes back too (100%, in the top 5). It also checks 44 everyday questions from
-  officials, including the course-setting chart and the forms (100% in the top 5).
+  ACR/ICR comes back too (100%, in the top 5). It also checks 48 everyday questions from
+  officials, including the course-setting chart, the forms and second questions in a
+  conversation (100% in the top 5). The scores come from a copy of the app's ranking written
+  in Python, and a test fails whenever the copy and the app's own code disagree.
+- **Automatic checks.** On every change, GitHub runs those pipeline tests, the tests of the
+  search and answer logic, a build of the whole app, and a guard that no reference document
+  has slipped into the public repository.
 - **Answers can still be wrong.** The model summarises; the cited page is the authority.
   The app is designed so you can check the source with one tap.
 
@@ -178,5 +198,6 @@ poorly or didn't work.
 | Folder | What's there |
 |---|---|
 | `ingest/` | The script that builds the library from the documents, the document catalog (`catalog.yaml`), and the tests. The documents themselves, the table supplements and the study-guide questions are in a separate private repository (`ingest/library/`), because they belong to their publishers. |
-| `Packages/RulebookKit/` | The search, the race-type and role logic, and the connection to the language models. |
+| `Packages/RulebookKit/` | The search, the race-type and role logic, the connection to the language models, and the small Mac tool that works out the meaning fingerprints (`embed-index`). |
+| `.github/workflows/` | The automatic checks GitHub runs on every change. |
 | `App/` | The screens: chat (with on-device voice input), library, PDF viewer (with printing, for forms) and settings. |

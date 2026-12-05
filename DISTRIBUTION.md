@@ -93,9 +93,11 @@ the export-compliance answer (standard HTTPS only), so uploads shouldn't stop to
    yourself, and add the new builds. Internal testers don't need Apple's review.
 2. On each device, install **TestFlight** from the App Store (it's in the Mac App Store too),
    sign in with the same Apple ID, and tap **Install** next to ARC.
-3. First launch on each device: ARC prepares its search index (about a minute; the banner
-   shows progress). On devices without Apple Intelligence, go to **Settings → Download** (on
-   Wi-Fi) and get the 5.2 GB Gemma 4 E4B model if the device supports it. After that,
+3. First launch on each device: search is ready at once. (If the banner shows "Preparing
+   smart search…", that device's Apple language model differs from the Mac's and ARC is
+   preparing its own search data, about a minute.) On a Mac, or an iPhone or iPad with 12 GB
+   of memory, without Apple Intelligence, go to **Settings → Download** (on Wi-Fi) and get the
+   5.2 GB Gemma 4 E4B model. After that,
    everything works offline.
 
 ## 5. Invite other officials

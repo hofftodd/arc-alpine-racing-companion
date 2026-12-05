@@ -110,7 +110,9 @@ ingest/                     Builds the searchable library from the documents
   build_index.py            documents -> App/Resources/rulebook.sqlite + PDFs
   eval/                     retrieval evaluation and the everyday officials' question set
   tests/                    pytest suite (synthetic sample documents)
-Packages/RulebookKit/       Swift package: search, race context & roles, LLM backends
+Packages/RulebookKit/       Swift package: search, race context & roles, LLM backends,
+                            and embed-index (computes the embeddings shipped with the app)
+.github/workflows/          checks GitHub runs on every push
 App/                        SwiftUI app for iOS, iPadOS and macOS
 docs/screenshots/           README images (mockups) and the page that renders them
 docs/icon/                  the ARC app icon design (icon.html) and its renderer
@@ -149,9 +151,10 @@ Intelligence or search mode.
 2. If it's new, add an entry to `ingest/catalog.yaml` with a title, collection,
    jurisdiction (`oisra`, `usss`, `fis` or `reference`) and the roles it serves. Unknown
    files are still indexed under *Other References*, and the build prints a warning.
-3. Run `scripts/build_resources.sh` and check the printed retrieval scores.
-4. Rebuild the app. On first launch it notices the new library and refreshes its search
-   data automatically.
+3. Run `scripts/build_resources.sh`. It rebuilds the index, stops if a retrieval check
+   misses, and computes the search embeddings the app ships with (on a Mac).
+4. Rebuild the app. Search works from the first launch; a device whose Apple embedding model
+   differs from the Mac's computes its own embeddings once, in about a minute.
 5. Commit the document in the **library** repository, never in this one
    (`scripts/check_public.sh` catches mistakes).
 
@@ -163,8 +166,8 @@ python3 ingest/eval/eval_retrieval.py --db App/Resources/rulebook.sqlite --study
 cd Packages/RulebookKit && swift test          # search and answer logic (macOS 26)
 ```
 
-GitHub runs the pipeline tests and `scripts/check_public.sh` on every push
-(`.github/workflows/checks.yml`). The pipeline tests use small synthetic documents and run anywhere. The retrieval gate runs
+GitHub runs the pipeline tests, `scripts/check_public.sh`, the Swift tests and an unsigned Mac
+build of the app on every push (`.github/workflows/checks.yml`). The pipeline tests use small synthetic documents and run anywhere. The retrieval gate runs
 once the real index is built, and checks three things against the real documents (the
 study-guide checks also need the private library, since their questions are copied from the
 guides):
