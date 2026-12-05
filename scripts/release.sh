@@ -27,7 +27,8 @@ if [ -z "${VIRTUAL_ENV:-}" ] && [ -f .venv/bin/activate ]; then
   source .venv/bin/activate
 fi
 
-git pull --ff-only --recurse-submodules
+# --rebase keeps the build-number commit of an earlier run that failed before it could push.
+git pull --rebase --recurse-submodules
 scripts/build_resources.sh
 scripts/bump_build.sh "$@"
 xcodegen generate
@@ -51,6 +52,8 @@ for platform in iOS macOS; do
     -destination "generic/platform=$platform" -archivePath "$archive" \
     -allowProvisioningUpdates -skipMacroValidation -skipPackagePluginValidation \
     ${auth[@]+"${auth[@]}"}
+  archived=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:CFBundleVersion" "$archive/Info.plist")
+  [ "$archived" = "$build" ] || fail "the archive says build $archived, not $build; not uploading."
   echo "== $platform: uploading"
   xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out/$platform" \
     -exportOptionsPlist scripts/ExportOptions.plist -allowProvisioningUpdates \

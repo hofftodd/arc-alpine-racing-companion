@@ -48,6 +48,9 @@ targets:
       path: App/Config/Info.plist
       properties:
         CFBundleDisplayName: ARC
+        # Without these two, XcodeGen writes 1.0 (1) into every build and TestFlight refuses the upload.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Only standard HTTPS (the one-time model download): exempt from export documentation.
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.reference
