@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- ARC collects no data and does no tracking: questions, answers and documents stay on the device.
-     UserDefaults stores the app's own settings (engine choice, default race context, model location). -->
+     UserDefaults stores the app's own settings (engine choice, default race context, model location).
+     Free disk space is read once, to check the model download will fit before it starts. -->
 <plist version="1.0">
 <dict>
 	<key>NSPrivacyTracking</key>
@@ -18,6 +19,14 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
 			</array>
 		</dict>
 	</array>
