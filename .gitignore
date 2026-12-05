@@ -17,6 +17,7 @@ __pycache__/
 # Built by scripts/build_resources.sh from the reference documents.
 App/Resources/Documents/*.pdf
 App/Resources/rulebook.sqlite
+App/Resources/Embeddings/*.bin
 ingest/.build/
 
 # The reference documents and text copied from them never go in this public repository.

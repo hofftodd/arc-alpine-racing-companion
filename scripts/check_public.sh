@@ -36,6 +36,8 @@ while IFS= read -r -d '' f; do
   case "$f" in
     study_guide_questions.yaml | */study_guide_questions.yaml | ingest/supplements/* | ingest/documents/*)
       fail "private library file tracked: $f (it belongs in ingest/library/)" ;;
+    App/Resources/Embeddings/*.bin)
+      fail "search embeddings tracked: $f (built from the documents by scripts/build_resources.sh)" ;;
   esac
 
   # Anything big is suspicious (rendered pages, built indexes, model weights).

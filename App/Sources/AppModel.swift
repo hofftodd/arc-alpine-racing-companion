@@ -44,7 +44,9 @@ final class AppModel {
                 SemanticIndex(
                     embedder: $0,
                     cacheDirectory: URL.applicationSupportDirectory.appending(path: "Embeddings"),
-                    indexVersion: store.indexVersion)
+                    indexVersion: store.indexVersion,
+                    // Computed on the Mac by scripts/build_resources.sh; absent in a plain build.
+                    bundledDirectory: Bundle.main.url(forResource: "Embeddings", withExtension: nil))
             }
             self.store = store
             self.semanticIndex = semantic

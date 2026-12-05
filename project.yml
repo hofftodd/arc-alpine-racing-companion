@@ -31,6 +31,11 @@ targets:
       - path: App/Resources/Documents
         type: folder
         buildPhase: resources
+      # Search embeddings computed on the Mac (scripts/build_resources.sh); the file name changes
+      # with the index, so the folder is bundled as it is.
+      - path: App/Resources/Embeddings
+        type: folder
+        buildPhase: resources
       - path: App/Resources/Assets.xcassets
       - path: App/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources

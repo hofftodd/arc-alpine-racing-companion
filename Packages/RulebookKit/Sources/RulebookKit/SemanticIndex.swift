@@ -87,19 +87,28 @@ public actor SemanticIndex {
 
     private let embedder: any TextEmbedder
     private let cacheURL: URL?
+    private let bundledURL: URL?
+    /// "embeddings-<index version>-<embedding model>.bin": vectors are only valid for both.
+    public nonisolated let fileName: String
     public private(set) var state: State = .idle
     private var chunkIDs: [Int] = []
     private var matrix: [Float] = []  // row-major, chunkIDs.count x dimension
     private var dimension = 0
 
-    /// - Parameter cacheDirectory: where vectors are saved, keyed by the index version.
-    public init(embedder: any TextEmbedder, cacheDirectory: URL?, indexVersion: String) {
+    /// - Parameters:
+    ///   - cacheDirectory: where vectors computed on this device are saved.
+    ///   - bundledDirectory: where vectors shipped with the app are (computed on the Mac by the
+    ///     embed-index tool). Used when they were made for this index and this embedding model.
+    public init(embedder: any TextEmbedder, cacheDirectory: URL?, indexVersion: String, bundledDirectory: URL? = nil) {
         self.embedder = embedder
         let model = embedder.identifier.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }
-        self.cacheURL = cacheDirectory?.appending(path: "embeddings-\(indexVersion)-\(model).bin")
+        self.fileName = "embeddings-\(indexVersion)-\(model).bin"
+        self.cacheURL = cacheDirectory?.appending(path: fileName)
+        self.bundledURL = bundledDirectory?.appending(path: fileName)
     }
 
-    /// Loads cached vectors or computes them. Keyword search works while this runs.
+    /// Loads the vectors shipped with the app or saved earlier, or computes them. Keyword search
+    /// works while this runs.
     public func build(chunks: [RuleChunk], onProgress: @Sendable (Double) -> Void = { _ in }) async {
         // A second window asks for the same build; the first one is already on it.
         if case .building = state { return }
@@ -108,7 +117,8 @@ public actor SemanticIndex {
         do {
             try await embedder.prepare()
             dimension = embedder.dimension
-            if let cached = loadCache(expectedIDs: chunks.map(\.id)) {
+            let ids = chunks.map(\.id)
+            if let cached = load(bundledURL, expectedIDs: ids) ?? load(cacheURL, expectedIDs: ids) {
                 (chunkIDs, matrix) = cached
                 state = .ready
                 return
@@ -154,8 +164,8 @@ public actor SemanticIndex {
 
     // MARK: Cache file: [count: Int64][dimension: Int64][ids: Int64 * count][vectors: Float32 * count * dimension]
 
-    private func loadCache(expectedIDs: [Int]) -> ([Int], [Float])? {
-        guard let cacheURL, let data = try? Data(contentsOf: cacheURL), data.count >= 16 else { return nil }
+    private func load(_ url: URL?, expectedIDs: [Int]) -> ([Int], [Float])? {
+        guard let url, let data = try? Data(contentsOf: url), data.count >= 16 else { return nil }
         return data.withUnsafeBytes { raw -> ([Int], [Float])? in
             let count = Int(raw.loadUnaligned(fromByteOffset: 0, as: Int64.self))
             let dim = Int(raw.loadUnaligned(fromByteOffset: 8, as: Int64.self))

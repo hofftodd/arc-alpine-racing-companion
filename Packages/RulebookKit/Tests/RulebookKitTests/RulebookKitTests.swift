@@ -306,6 +306,15 @@ private final class OverflowOnceBackend: LLMBackend, @unchecked Sendable {
         let reloaded = SemanticIndex(embedder: HashingEmbedder(), cacheDirectory: cache, indexVersion: store.indexVersion)
         await reloaded.build(chunks: try store.allChunks())
         #expect(await reloaded.search("assistant referee vote jury", limit: 1).map(\.chunkID) == top.map(\.chunkID))
+
+        // Vectors shipped with the app are used as they are: nothing is written on the device.
+        let unused = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let shipped = SemanticIndex(
+            embedder: HashingEmbedder(), cacheDirectory: unused, indexVersion: store.indexVersion, bundledDirectory: cache)
+        await shipped.build(chunks: try store.allChunks())
+        #expect(await shipped.search("assistant referee vote jury", limit: 1).map(\.chunkID) == top.map(\.chunkID))
+        #expect(!FileManager.default.fileExists(atPath: unused.path))
+        #expect(shipped.fileName == "embeddings-\(store.indexVersion)-hashing-test.bin")
     }
 }
 

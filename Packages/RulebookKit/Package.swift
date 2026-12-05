@@ -40,6 +40,12 @@ let package = Package(
                 .product(name: "Tokenizers", package: "swift-transformers"),
             ]
         ),
+        // Mac command-line tool that computes the search embeddings shipped with the app.
+        .executableTarget(
+            name: "embed-index",
+            dependencies: ["RulebookKit"],
+            path: "Sources/EmbedIndex"
+        ),
         .testTarget(
             name: "RulebookKitTests",
             dependencies: ["RulebookKit"],
