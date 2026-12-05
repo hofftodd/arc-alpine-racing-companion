@@ -191,6 +191,11 @@ def test_toc_page_detection():
     toc = [f"{i}.{j} Section title number {i}{j} {10 + i}" for i in range(1, 4) for j in range(1, 4)]
     assert bi.is_toc_page(toc)
     assert not bi.is_toc_page(DECIMAL_PAGES[0])
+    # A table of values also ends every line with a number, but the numbers don't rise like page numbers.
+    table = [f"U{age} {event} vertical drop {drop}" for age, event, drop in
+             [(14, "slalom", 160), (14, "giant slalom", 350), (16, "slalom", 120), (16, "giant slalom", 300),
+              (18, "slalom", 140), (18, "giant slalom", 250), (21, "slalom", 180), (21, "giant slalom", 200)]]
+    assert not bi.is_toc_page(table)
 
 
 # MARK: Slides
@@ -212,6 +217,8 @@ def test_rule_refs():
     assert bi.rule_refs("[U601.4.10, 601.4.10.1 ]") == " U601.4.10 601.4.10.1 "
     assert bi.rule_refs("Vertical drop 1500 m, see page 12") is None
     assert bi.rule_refs("[AOM, Chapter III]") is None
+    # A year after "ACR" is the edition, and a five-digit number is no rule; the 1200s are rules.
+    assert bi.rule_refs("See ACR 2026, rule 60112 and [1260.1]") == " 1260.1 "
 
 
 # MARK: Discovery and the catalog
@@ -321,13 +328,28 @@ def test_repository_catalog_is_valid():
 
 
 def test_collapse_doubled_slide_titles():
-    assert bi.normalize_line("CalculatingCalculating U.S.  PointsU.S.  Points") == "Calculating U.S. Points"
-    assert bi.normalize_line("Who gets a radio at an event?Who gets a radio at an event?") == "Who gets a radio at an event?"
-    assert bi.normalize_line("Radio Protocol & Techniques Radio Protocol & Techniques ") == "Radio Protocol & Techniques"
-    assert bi.normalize_line("CALCULATION OF RACE POINTSCALCULATION OF RACE POINTS") == "CALCULATION OF RACE POINTS"
+    def slide(text):
+        return bi.normalize_line(text, slides=True)
+
+    assert slide("CalculatingCalculating U.S.  PointsU.S.  Points") == "Calculating U.S. Points"
+    assert slide("Who gets a radio at an event?Who gets a radio at an event?") == "Who gets a radio at an event?"
+    assert slide("Radio Protocol & Techniques Radio Protocol & Techniques ") == "Radio Protocol & Techniques"
+    assert slide("CALCULATION OF RACE POINTSCALCULATION OF RACE POINTS") == "CALCULATION OF RACE POINTS"
     # Ordinary text is untouched.
     for text in ["the the course", "Gate 10 10 seconds", "Time 1:00.00 1:00.00", "Slalom and Giant Slalom"]:
+        assert slide(text) == text
+
+
+def test_rulebook_text_keeps_repeated_words():
+    """Outside slide decks only text glued to its own copy is collapsed: lists repeat words on purpose."""
+    for text in [
+        "Downhill, Downhill Training, Super G, Super G Training",
+        "Slalom, Slalom, Giant Slalom",
+        "must cover the head and cover the head and ears",
+        "see usskiandsnowboard.org/club-development/club-development-resources",
+    ]:
         assert bi.normalize_line(text) == text
+    assert bi.normalize_line("Jury DecisionsJury Decisions") == "Jury Decisions"
 
 
 def test_supplement_sections_are_indexed(pdf_factory, tmp_path):
@@ -359,3 +381,50 @@ def test_supplement_page_overrides_page_markers(tmp_path):
     sup.write_text("<!-- page: 1 -->\n## Giant Slalom by age\nU14 GS.\n<!-- page: 2 -->\n## Slalom by age\nU14 SL.\n")
     assert [s.page_start for s in bi.supplement_sections(sup)] == [0, 1]
     assert [s.page_start for s in bi.supplement_sections(sup, page=147)] == [146, 146]
+
+
+
+# MARK: Text cleaning and build safety
+
+
+def test_dehyphenation_keeps_suspended_hyphens():
+    assert bi.dehyphenate("leads to disqualifica- tion") == "leads to disqualification"
+    assert bi.dehyphenate("pre- and post-race checks") == "pre- and post-race checks"
+
+
+def test_scrambled_text_is_detected():
+    prose = [["The jury consists of the Technical Delegate, the Referee and the Chief of Race."] * 8]
+    assert not bi.looks_scrambled(prose)
+    assert bi.looks_scrambled([["SDMLDFH ENF AHD.HD SNMLFNR .M OFDIDMLANM VUHU DO.FLTDML NE PD.RLP"] * 12])
+    assert not bi.looks_scrambled([["Bib 12"]])  # too little text to judge
+
+
+def test_failed_build_keeps_the_previous_index(rules_pdf, tmp_path):
+    out, pdfs = tmp_path / "rulebook.sqlite", tmp_path / "Documents"
+    bi.build([rules_source(rules_pdf)], out, pdfs)
+    before = out.read_bytes()
+    broken = tmp_path / "broken.pdf"
+    broken.write_bytes(b"this is not a PDF")
+    bad = bi.Source(slug="broken", file=broken, title="Broken", style="outline")
+    try:
+        bi.build([rules_source(rules_pdf), bad], out, pdfs)
+    except Exception:
+        pass
+    else:
+        raise AssertionError("a corrupt PDF should stop the build")
+    assert out.read_bytes() == before
+    assert sorted(f.name for f in pdfs.iterdir()) == ["acg.pdf"]
+    assert not list(tmp_path.glob("*.building"))
+
+
+def test_index_version_follows_the_text_not_the_file(pdf_factory, tmp_path):
+    def version(folder: str, pages: list[list[str]]) -> str:
+        target = tmp_path / folder
+        target.mkdir()
+        src = bi.Source(slug="ppt-radio", file=pdf_factory(f"{folder}.pdf", pages), title="Radio Slides", style="slides")
+        return rows(build_db(target, src), "SELECT value FROM meta WHERE key = 'index_version'")[0][0]
+
+    pages = [["Radio Protocol", "Use plain language."], ["Course Holds", "Announce holds clearly."]]
+    first = version("a", pages)
+    assert version("b", pages) == first
+    assert version("c", [pages[0], ["Course Holds", "Announce every hold."]]) != first

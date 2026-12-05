@@ -1,5 +1,4 @@
 pypdf>=5.0
-fonttools>=4.0  # lets pypdf decode CFF fonts in some FIS PDFs
 PyYAML>=6.0
 # tests only
 pytest>=8.0

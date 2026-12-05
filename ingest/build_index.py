@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import re
 import shutil
 import sqlite3
@@ -33,6 +34,10 @@ from pathlib import Path
 
 import yaml
 from pypdf import PdfReader
+
+# pypdf logs a screenful per font when the optional fonttools package is absent. It is absent on
+# purpose: with it one document's text comes out scrambled and none comes out better.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -132,7 +137,7 @@ class Source:
     # earlier lines that start with a number (addresses, years) are never taken as rules.
     rules_from_page: int = 0
     sort_order: int = 0
-    # Markdown transcription of content PDF extraction garbles (tables); see ingest/supplements/.
+    # Markdown transcription of content PDF extraction garbles (tables); see <library>/supplements/.
     supplement: Path | None = None
     # 1-based PDF page every supplement passage cites, when the same table sits on another page
     # of this document (the Competition Guide reprints the course-setting specifications).
@@ -230,37 +235,61 @@ def find_soffice() -> str | None:
     return found or (str(mac) if mac.exists() else None)
 
 
-def convert_to_pdf(file: Path, cache: Path) -> Path | None:
-    """Convert a slide deck, Word or Excel file to PDF with LibreOffice; None if LibreOffice is missing."""
+class ConversionError(Exception):
+    """A document couldn't be converted or OCR'd; the message says why and what to do."""
+
+
+def convert_to_pdf(file: Path, cache: Path, digest: str) -> Path:
+    """Convert a slide deck, Word or Excel file to PDF with LibreOffice.
+
+    The result is cached under the file's content hash, so two files with the same name never
+    share a PDF and a changed file is always converted again."""
+    out_dir = cache / "converted" / digest[:16]
+    target = out_dir / f"{file.stem}.pdf"
+    if target.exists():
+        return target
     soffice = find_soffice()
     if not soffice:
-        return None
-    out_dir = cache / "converted"
+        raise ConversionError("install LibreOffice to convert slide decks and Office files")
     out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / f"{file.stem}.pdf"
-    if target.exists() and target.stat().st_mtime >= file.stat().st_mtime:
-        return target
-    subprocess.run(
-        [soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(file)],
-        check=True, capture_output=True, timeout=300,
-    )
-    return target if target.exists() else None
+    try:
+        subprocess.run(
+            [soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir), str(file)],
+            check=True, capture_output=True, timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        raise ConversionError("LibreOffice took more than 5 minutes to convert it") from None
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or b"").decode(errors="replace").strip().splitlines()
+        raise ConversionError(f"LibreOffice failed ({detail[-1] if detail else error.returncode})") from None
+    if not target.exists():
+        # soffice exits 0 without writing anything when another LibreOffice is already running.
+        raise ConversionError("LibreOffice wrote no PDF; quit any open LibreOffice window and build again")
+    return target
 
 
-def ocr_if_needed(pdf: Path, cache: Path) -> tuple[Path, bool]:
-    """Returns (pdf, has_text). Scanned PDFs are OCR'd with ocrmypdf when it is installed."""
+def ocr_if_needed(pdf: Path, cache: Path) -> tuple[Path, bool, str | None]:
+    """Returns (pdf, has_text, warning). Scanned PDFs are OCR'd with ocrmypdf when it is installed;
+    the result is cached under the PDF's content hash."""
     reader = PdfReader(str(pdf))
     chars = sum(len((p.extract_text() or "").strip()) for p in reader.pages)
     if chars >= 40 * len(reader.pages):
-        return pdf, True
+        return pdf, True, None
     ocrmypdf = shutil.which("ocrmypdf")
     if not ocrmypdf:
-        return pdf, chars > 0
-    out = cache / "ocr" / pdf.name
-    out.parent.mkdir(parents=True, exist_ok=True)
+        return pdf, chars > 0, None if chars else "has no text layer (scanned); install ocrmypdf to make it searchable"
+    out = cache / "ocr" / hashlib.sha256(pdf.read_bytes()).hexdigest()[:16] / pdf.name
     if not out.exists():
-        subprocess.run([ocrmypdf, "--skip-text", "--quiet", str(pdf), str(out)], check=True, timeout=600)
-    return out, True
+        out.parent.mkdir(parents=True, exist_ok=True)
+        partial = out.with_suffix(".partial.pdf")
+        try:
+            subprocess.run([ocrmypdf, "--skip-text", "--quiet", str(pdf), str(partial)],
+                           check=True, capture_output=True, timeout=600)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            partial.unlink(missing_ok=True)
+            return pdf, chars > 0, f"could not be OCR'd ({type(error).__name__}); indexed without OCR"
+        partial.replace(out)
+    return out, True, None
 
 
 def discover(
@@ -275,7 +304,9 @@ def discover(
     seen_slugs: set[str] = set()
     sources: list[Source] = []
 
-    files = sorted(p for p in docs.rglob("*") if p.suffix.lower() in DOC_EXTENSIONS and not p.name.startswith("."))
+    # Not hidden files, nor the "~$name.docx" lock files Office leaves beside an open document.
+    files = sorted(p for p in docs.rglob("*")
+                   if p.suffix.lower() in DOC_EXTENSIONS and not p.name.startswith((".", "~$")))
     for file in files:
         digest = hashlib.sha256(file.read_bytes()).hexdigest()
         if digest in seen_hashes:
@@ -283,15 +314,16 @@ def discover(
             continue
         seen_hashes[digest] = file
 
-        pdf: Path | None = file
+        pdf = file
         if file.suffix.lower() in OFFICE_EXTENSIONS:
-            pdf = convert_to_pdf(file, cache)
-            if pdf is None:
-                warnings.append(f"Skipped {file.name}: install LibreOffice to convert slide decks and Office files")
+            try:
+                pdf = convert_to_pdf(file, cache, digest)
+            except ConversionError as error:
+                warnings.append(f"Skipped {file.name}: {error}")
                 continue
-        pdf, has_text = ocr_if_needed(pdf, cache)
-        if not has_text:
-            warnings.append(f"{file.name} has no text layer (scanned); install ocrmypdf to make it searchable")
+        pdf, _, ocr_warning = ocr_if_needed(pdf, cache)
+        if ocr_warning:
+            warnings.append(f"{file.name} {ocr_warning}")
 
         entry = match_entry(file.name, entries) or folder_entry(file, docs, folders)
         if entry is None:
@@ -339,33 +371,50 @@ def labels_from_text(pages: list[list[str]], pattern: str, fallback: list[str]) 
     return labels
 
 
-def extract_pages(reader: PdfReader) -> list[list[str]]:
+def extract_pages(reader: PdfReader, slides: bool = False) -> list[list[str]]:
     pages = []
     for page in reader.pages:
         try:
             text = page.extract_text() or ""
         except Exception:
             text = ""
-        lines = [normalize_line(l) for l in text.splitlines()]
+        lines = [normalize_line(l, slides) for l in text.splitlines()]
         pages.append([l for l in lines if l])
     return pages
 
 
-def normalize_line(line: str) -> str:
+def normalize_line(line: str, slides: bool = False) -> str:
     line = (
         line.replace(" ", " ").replace("’", "'").replace("‘", "'")
         .replace("ﬁ", "fi").replace("ﬂ", "fl").replace("", "•")
     )
-    return collapse_doubled(re.sub(r"\s+", " ", line).strip())
+    return collapse_doubled(re.sub(r"\s+", " ", line).strip(), slides)
 
 
 DOUBLED_RUN = re.compile(r"(\S[^\n]{3,}?)\s?\1(?=\s|$)")
+# Outside slide decks, only text repeated with nothing in between ("ExpensesExpenses", from text
+# boxes with a shadow): eight or more characters from the start of a word to the end of one.
+# Anything looser removes real words: "Super G, Super G Training", "Start Stop, Start Stop",
+# "cover over the head", "club-development/club-insurance".
+GLUED_RUN = re.compile(r"(?<![A-Za-z0-9])([A-Za-z(][^\n]{6,}?[A-Za-z0-9.)])\1(?![A-Za-z0-9])")
 
 
-def collapse_doubled(line: str) -> str:
+def collapse_doubled(line: str, slides: bool = False) -> str:
     """Slide titles with a drop shadow extract twice: "CalculatingCalculating U.S. PointsU.S. Points"."""
     # Only runs containing words: repeated times or numbers ("1:00.00 1:00.00") are real data.
-    return DOUBLED_RUN.sub(lambda m: m.group(1) if re.search(r"[A-Za-z]{3}", m.group(1)) else m.group(0), line)
+    pattern = DOUBLED_RUN if slides else GLUED_RUN
+    return pattern.sub(lambda m: m.group(1) if re.search(r"[A-Za-z]{3}", m.group(1)) else m.group(0), line)
+
+
+EVERYDAY_WORDS = frozenset("the of and to a in is for be or by on with at that not are as if".split())
+
+
+def looks_scrambled(pages: list[list[str]]) -> bool:
+    """True when a document's text is letters but not language: a font the PDF library decoded
+    wrongly. English prose is about a third everyday words and even an equipment list has a few percent;
+    scrambled text has almost none."""
+    words = [w.lower() for lines in pages for line in lines for w in re.findall(r"[A-Za-z]+", line)]
+    return len(words) >= 80 and sum(w in EVERYDAY_WORDS for w in words) < 0.01 * len(words)
 
 
 def strip_running_text(pages: list[list[str]]) -> list[list[str]]:
@@ -405,7 +454,13 @@ def is_toc_page(lines: list[str]) -> bool:
     if len(lines) < 6:
         return False
     hits = sum(1 for l in lines if TOC_LINE.search(l) or TOC_ENTRY.match(l))
-    return hits >= 0.6 * len(lines)
+    if hits < 0.6 * len(lines):
+        return False
+    # Page numbers rise down a contents page. A table of values ("Vertical drop 140") also ends
+    # every line with a number, but not in order, and must not be skipped.
+    pages = [int(l.rsplit(" ", 1)[1]) for l in lines if TOC_ENTRY.match(l) and not TOC_LINE.search(l)]
+    rising = sum(b >= a for a, b in zip(pages, pages[1:]))
+    return len(pages) < 3 or rising >= 0.8 * (len(pages) - 1)
 
 
 # MARK: - Rule-numbered documents (ACR / ICR style)
@@ -841,8 +896,10 @@ def sectionize_slides(pages: list[list[str]], skip: set[int]) -> list[Section]:
 
 
 RULE_REF_IN_BRACKETS = re.compile(r"\[([^\]]{3,200})\]")
-RULE_REF = re.compile(r"(?<![\d.])U?\d{3}(?:\.\d{1,3}){0,5}(?![\d])")
-RULE_REF_INLINE = re.compile(r"\b(?:ICR|ACR|[Rr]ules?|[Aa]rt\.?|[Aa]rticle)\s+(U?\d{3}(?:\.\d{1,3}){0,5})")
+# Three or four digits with no digit after: "ACR 2026" is a year (dropped by the range check
+# below), not rule 202, and "ICR 1210.2" is rule 1210.2, not 121.
+RULE_REF = re.compile(r"(?<![\d.])U?\d{3,4}(?:\.\d{1,3}){0,5}(?!\d)")
+RULE_REF_INLINE = re.compile(r"\b(?:ICR|ACR|[Rr]ules?|[Aa]rt\.?|[Aa]rticle)\s+(U?\d{3,4}(?:\.\d{1,3}){0,5})(?!\d)")
 
 
 def rule_refs(text: str) -> str | None:
@@ -854,7 +911,7 @@ def rule_refs(text: str) -> str | None:
     for m in RULE_REF_IN_BRACKETS.finditer(text):
         found += RULE_REF.findall(m.group(1))
     found += RULE_REF_INLINE.findall(text)
-    unique = list(dict.fromkeys(r for r in found if 100 <= int(r.lstrip("U").split(".")[0]) <= 999))
+    unique = list(dict.fromkeys(r for r in found if MIN_RULE <= int(r.lstrip("U").split(".")[0]) <= MAX_RULE))
     return f" {' '.join(unique)} " if unique else None
 
 
@@ -895,8 +952,8 @@ def chunk_section(section: Section) -> list[Chunk]:
 
 
 def dehyphenate(text: str) -> str:
-    # "inspec- tion" -> "inspection" (line-break hyphenation)
-    return re.sub(r"([a-z])- ([a-z])", r"\1\2", text)
+    # "inspec- tion" -> "inspection" (line-break hyphenation), but not "pre- and post-race"
+    return re.sub(r"([a-z])- (?!(?:and|or|to)\b)([a-z])", r"\1\2", text)
 
 
 MIN_SECTION_WORDS = 80
@@ -980,13 +1037,34 @@ def sectionize(src: Source, pages: list[list[str]]) -> list[Section]:
 
 
 def build(sources: list[Source], out: Path, pdf_out: Path | None = None) -> dict[str, int]:
-    if out.exists():
-        out.unlink()
+    """Write the index to `out` and the PDFs to `pdf_out`.
+
+    Everything is built beside its destination and moved into place at the end, so a document
+    that fails to parse leaves the previous index and PDFs untouched."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    if pdf_out:
-        pdf_out.mkdir(parents=True, exist_ok=True)
-        for old in pdf_out.glob("*.pdf"):
-            old.unlink()
+    building = out.with_name(out.name + ".building")
+    staged_pdfs = pdf_out.with_name(pdf_out.name + ".building") if pdf_out else None
+    building.unlink(missing_ok=True)
+    if staged_pdfs:
+        shutil.rmtree(staged_pdfs, ignore_errors=True)
+        staged_pdfs.mkdir(parents=True)
+    try:
+        stats = _build(sources, building, staged_pdfs)
+        if pdf_out and staged_pdfs:
+            pdf_out.mkdir(parents=True, exist_ok=True)
+            for old in pdf_out.glob("*.pdf"):
+                old.unlink()
+            for pdf in staged_pdfs.iterdir():
+                pdf.replace(pdf_out / pdf.name)
+        building.replace(out)
+        return stats
+    finally:
+        building.unlink(missing_ok=True)
+        if staged_pdfs:
+            shutil.rmtree(staged_pdfs, ignore_errors=True)
+
+
+def _build(sources: list[Source], out: Path, pdf_out: Path | None) -> dict[str, int]:
     db = sqlite3.connect(out)
     db.executescript(SCHEMA)
     digest = hashlib.sha256()
@@ -995,14 +1073,16 @@ def build(sources: list[Source], out: Path, pdf_out: Path | None = None) -> dict
     for doc_id, src in enumerate(sources, start=1):
         if not src.file.exists():
             raise FileNotFoundError(f"{src.slug}: {src.file} not found")
-        data = src.file.read_bytes()
-        digest.update(data)
         filename = f"{src.slug}.pdf"
         if pdf_out:
-            (pdf_out / filename).write_bytes(data)
+            shutil.copyfile(src.file, pdf_out / filename)
 
         reader = PdfReader(str(src.file))
-        raw_pages = extract_pages(reader)
+        raw_pages = extract_pages(reader, slides=src.style == "slides")
+        if looks_scrambled(raw_pages):
+            print(f"warning: {src.file.name}: the text came out scrambled, so it cannot be searched. "
+                  "If the fonttools Python package is installed, remove it (pip uninstall fonttools) "
+                  "and build again", file=sys.stderr)
         labels = page_labels(reader)
         if src.style == "slides":
             labels = [f"Slide {i + 1}" for i in range(len(reader.pages))]
@@ -1027,7 +1107,6 @@ def build(sources: list[Source], out: Path, pdf_out: Path | None = None) -> dict
         groups = merge_small_sections(sections, slides=src.style == "slides")
         if src.supplement:
             groups += [(s, [s]) for s in supplement_sections(src.supplement, src.supplement_page)]
-            digest.update(src.supplement.read_bytes())
         position = 0
         unmatched = set(src.see_also)
         for merged, members in groups:
@@ -1048,6 +1127,9 @@ def build(sources: list[Source], out: Path, pdf_out: Path | None = None) -> dict
                 )
                 first_chunk_id = first_chunk_id or cursor.lastrowid
                 stats["chunks"] += 1
+                # What the app searches and embeds. The version changes when any passage does,
+                # whatever caused it (a new PDF, the catalog, this script), and only then.
+                digest.update(repr((src.slug, c.rule_number, c.heading, breadcrumb, text, c.page_start)).encode())
             if first_chunk_id is None:
                 continue
             for member in members:
@@ -1061,8 +1143,6 @@ def build(sources: list[Source], out: Path, pdf_out: Path | None = None) -> dict
                     position += 1
         stats["sections"] += len(sections)
         stats["documents"] += 1
-        if src.see_also:
-            digest.update(repr(sorted(src.see_also.items())).encode())  # notes change passage text
         for heading in sorted(unmatched):
             print(f"warning: {src.slug}: see_also heading \"{heading}\" matches no section", file=sys.stderr)
 
