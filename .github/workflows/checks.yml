@@ -2,7 +2,7 @@
 # - the leak guard (no reference documents in this public repository) and the Python tests, which
 #   include the check that the retrieval scorer still matches the Swift ranking;
 # - the Swift tests of the search and answer logic;
-# - a build of the whole app for the Mac, unsigned, to catch compile errors.
+# - unsigned builds of the whole app for the Mac and for iPhone and iPad, to catch compile errors.
 # The private library is not checked out, so the app is built without documents and the tests
 # that need them skip here; run those with scripts/build_resources.sh.
 name: Checks
@@ -38,6 +38,15 @@ jobs:
 
   app:
     runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac
+            destination: platform=macOS
+          - name: iPhone and iPad
+            destination: generic/platform=iOS
+    name: app (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
       - name: Generate the Xcode project
@@ -46,9 +55,9 @@ jobs:
           touch App/Resources/rulebook.sqlite
           brew install xcodegen
           xcodegen generate
-      - name: Build the app for the Mac
+      - name: Build the app
         run: |
           xcodebuild build -quiet \
             -project AlpineRacingCompanion.xcodeproj -scheme AlpineRacingCompanion \
-            -destination 'platform=macOS' -skipMacroValidation -skipPackagePluginValidation \
+            -destination '${{ matrix.destination }}' -skipMacroValidation -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO

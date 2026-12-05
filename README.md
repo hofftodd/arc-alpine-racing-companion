@@ -166,8 +166,8 @@ python3 ingest/eval/eval_retrieval.py --db App/Resources/rulebook.sqlite --study
 cd Packages/RulebookKit && swift test          # search and answer logic (macOS 26)
 ```
 
-GitHub runs the pipeline tests, `scripts/check_public.sh`, the Swift tests and an unsigned Mac
-build of the app on every push (`.github/workflows/checks.yml`). The pipeline tests use small synthetic documents and run anywhere. The retrieval gate runs
+GitHub runs the pipeline tests, `scripts/check_public.sh`, the Swift tests and unsigned Mac
+and iOS builds of the app on every push (`.github/workflows/checks.yml`). The pipeline tests use small synthetic documents and run anywhere. The retrieval gate runs
 once the real index is built, and checks three things against the real documents (the
 study-guide checks also need the private library, since their questions are copied from the
 guides):
