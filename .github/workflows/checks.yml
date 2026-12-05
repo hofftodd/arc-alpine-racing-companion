@@ -42,12 +42,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate the Xcode project
         run: |
+          # The index is built from the private library; an empty stand-in lets the app compile.
+          touch App/Resources/rulebook.sqlite
           brew install xcodegen
           xcodegen generate
       - name: Build the app for the Mac
         run: |
-          set -o pipefail
-          xcodebuild build \
+          xcodebuild build -quiet \
             -project AlpineRacingCompanion.xcodeproj -scheme AlpineRacingCompanion \
             -destination 'platform=macOS' -skipMacroValidation -skipPackagePluginValidation \
-            CODE_SIGNING_ALLOWED=NO | tail -n 200
+            CODE_SIGNING_ALLOWED=NO
