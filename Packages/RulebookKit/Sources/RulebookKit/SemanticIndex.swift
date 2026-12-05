@@ -117,8 +117,8 @@ public actor SemanticIndex {
         do {
             try await embedder.prepare()
             dimension = embedder.dimension
-            let ids = chunks.map(\.id)
-            if let cached = load(bundledURL, expectedIDs: ids) ?? load(cacheURL, expectedIDs: ids) {
+            let expected = chunks.map(\.id)
+            if let cached = load(bundledURL, expectedIDs: expected) ?? load(cacheURL, expectedIDs: expected) {
                 (chunkIDs, matrix) = cached
                 state = .ready
                 return
