@@ -1,7 +1,10 @@
-# Runs on every push and pull request: the leak guard (no reference documents in this public
-# repository) and the Python tests, which include the check that the retrieval scorer still
-# matches the Swift ranking. The private library is not checked out, so the tests that need the
-# real documents skip here; run those with scripts/build_resources.sh.
+# Runs on every push and pull request:
+# - the leak guard (no reference documents in this public repository) and the Python tests, which
+#   include the check that the retrieval scorer still matches the Swift ranking;
+# - the Swift tests of the search and answer logic;
+# - a build of the whole app for the Mac, unsigned, to catch compile errors.
+# The private library is not checked out, so the app is built without documents and the tests
+# that need them skip here; run those with scripts/build_resources.sh.
 name: Checks
 
 on:
@@ -25,3 +28,26 @@ jobs:
         run: pip install -r ingest/requirements.txt
       - name: Python tests
         run: python -m pytest ingest/tests
+
+  swift:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift tests
+        run: swift test --package-path Packages/RulebookKit
+
+  app:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build the app for the Mac
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project AlpineRacingCompanion.xcodeproj -scheme AlpineRacingCompanion \
+            -destination 'platform=macOS' -skipMacroValidation -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO | tail -n 200
