@@ -174,6 +174,9 @@ poorly or didn't work.
   (`ingest/library/documents/`, or `ingest/documents/` for your own copies) and run
   `scripts/build_resources.sh`. The library and its meaning fingerprints are rebuilt, and the
   script stops with an error if any test question no longer finds its answer.
+- **Releasing.** `scripts/release.sh` runs that rebuild, takes the next build number, archives
+  the iPhone/iPad and Mac apps with `xcodebuild` and uploads both to TestFlight
+  (`scripts/ExportOptions.plist` says how). Signing stays on the Mac; GitHub only builds unsigned.
 - **Tables.** PDF text extraction scrambles some tables (like the course-setting
   specifications), so those get a hand-checked text version in the library's `supplements/`.
 - **Cross-references.** Some OISRA sections restate ACR rules without citing them, sometimes

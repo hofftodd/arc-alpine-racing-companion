@@ -119,6 +119,7 @@ docs/icon/                  the ARC app icon design (icon.html) and its renderer
 project.yml                 XcodeGen project definition
 scripts/build_resources.sh  rebuild the library and copy the PDFs into the app
 scripts/bump_build.sh       next build number before each TestFlight upload
+scripts/release.sh          one command: rebuild, archive and upload both apps to TestFlight
 scripts/check_public.sh     run before committing: fails if a document or copied text is tracked
 DISTRIBUTION.md             TestFlight: getting ARC onto iPhone, iPad, Macs and to other officials
 ```

@@ -62,10 +62,31 @@ to their publishers.
 
 ## 3. Build and upload (each release)
 
+One command does the whole release:
+
 ```sh
 cd arc-alpine-racing-companion
+git checkout main
+scripts/release.sh                  # or: scripts/release.sh 1.1.0 to set a new version
+```
+
+It pulls the code and the private document library, rebuilds the rulebook library (stopping
+if a retrieval check fails), takes the next build number, archives the iPhone/iPad app and
+the Mac app, uploads both to App Store Connect, and pushes the new build number. It takes
+about 20 minutes and uses the Apple account you're signed in to in Xcode (**Settings →
+Accounts**). Within about 15 minutes of it finishing, the builds appear in App Store Connect
+under **TestFlight**, and Apple emails you when processing finishes.
+
+Do the first upload by hand (below), so Xcode can register the app ID, the capability and the
+macro trust. After that the script needs nothing from you. For a Mac you aren't signed in
+to Xcode on, create an App Store Connect API key (*Users and Access → Integrations*) and set
+`ASC_KEY_PATH`, `ASC_KEY_ID` and `ASC_ISSUER_ID` before running it.
+
+### By hand
+
+```sh
 git pull --recurse-submodules       # the code and the private document library
-scripts/build_resources.sh          # rebuild the rulebook library (~3 min)
+scripts/build_resources.sh          # rebuild the rulebook library (~4 min)
 scripts/bump_build.sh               # new build number (required for every upload)
 xcodegen generate
 open AlpineRacingCompanion.xcodeproj
@@ -128,14 +149,16 @@ the export-compliance answer (standard HTTPS only), so uploads shouldn't stop to
 Each TestFlight build works for **90 days**. That fits the season: when the new Competition
 Guide, ICR or study guides come out, add the PDFs to the private library
 (`ingest/library/documents/`, then commit and push them in that repository, not in the public
-one), repeat step 3, and add the new build to your groups. Testers get it automatically.
+one), run `scripts/release.sh` (step 3), and add the new build to your groups. Testers get it automatically.
 
 ## When something goes wrong
 
 | Message | Fix |
 |---|---|
 | *Signing for "AlpineRacingCompanion" requires a development team* | Step 1.4: create `App/Config/Local.xcconfig` with your Team ID, then `xcodegen generate` again. |
-| *The bundle version must be higher than the previously uploaded version* | Run `scripts/bump_build.sh`, then `xcodegen generate`, and archive again. |
+| *The bundle version must be higher than the previously uploaded version* | Run `scripts/bump_build.sh`, then `xcodegen generate`, and archive again. (`scripts/release.sh` does this for you.) |
+| `scripts/release.sh` stops with *No Accounts* or *No profiles for … were found* | Sign in under Xcode → **Settings → Accounts**, or set the three `ASC_…` variables (step 3). |
+| `scripts/release.sh` stopped after one platform uploaded | Run it again; it takes a fresh build number and uploads both. |
 | *Missing app icon* or *Invalid image… alpha channel* | Don't edit the icon in Preview; regenerate it with `docs/icon/render.js` (see `docs/icon/`). |
 | *Provisioning profile doesn't include the com.apple.developer.kernel.increased-memory-limit entitlement* | In Signing & Capabilities click **+ Capability → Increased Memory Limit**, or enable it for the app ID at developer.apple.com → Identifiers. |
 | ARC is missing in TestFlight on the Mac | Make sure you also archived and uploaded the **Any Mac** build (step 3.3). |
