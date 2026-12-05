@@ -41,6 +41,24 @@ public struct RuleDocument: Identifiable, Hashable, Sendable {
     public let priority: Double
     public let sortOrder: Int
     public let pageCount: Int
+
+    /// The Library section for concussion, cold-weather and other medical guidance, as named in
+    /// ingest/catalog.yaml (ingest/tests/test_swift_parity.py checks the two match).
+    public static let medicalCollection = "Medical & Safety"
+
+    public var isMedical: Bool { collection == Self.medicalCollection }
+}
+
+/// The reminder shown under every answer: ARC points to the rules, it doesn't apply them.
+public enum AnswerNotice {
+    public static let reference = "A reference, not a ruling. Check the cited page; the Jury decides."
+    public static let medical =
+        "Not medical advice. If you suspect an injury or concussion, follow your event's medical plan and get qualified medical help."
+
+    /// The firmer medical wording when any of the answer's sources is medical guidance.
+    public static func text(for sources: [RuleDocument]) -> String {
+        sources.contains(where: \.isMedical) ? medical : reference
+    }
 }
 
 /// A Library section, e.g. "Alpine Officials' Manual".

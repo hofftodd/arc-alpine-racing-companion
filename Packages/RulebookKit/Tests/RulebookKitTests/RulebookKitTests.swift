@@ -401,6 +401,17 @@ private final class OverflowOnceBackend: LLMBackend, @unchecked Sendable {
         #expect(!AnswerService.isFollowUp("What does 614.2 say about that?", history: history))
     }
 
+    @Test func noticeIsFirmerForMedicalSources() throws {
+        let rules = try #require(try fixtureStore().document(id: 1))
+        let medical = RuleDocument(
+            id: 9, slug: "concussion", title: "Concussion Policy", edition: nil,
+            collection: RuleDocument.medicalCollection, jurisdiction: .reference, roles: [], filename: "concussion.pdf",
+            priority: 1, sortOrder: 9, pageCount: 2)
+        #expect(AnswerNotice.text(for: [rules]) == AnswerNotice.reference)
+        #expect(AnswerNotice.text(for: [rules, medical]) == AnswerNotice.medical)
+        #expect(AnswerNotice.text(for: []) == AnswerNotice.reference)
+    }
+
     @Test func tokenEstimateCountsNumbersAndPunctuationAsDenser() {
         #expect(TokenEstimate.tokens(in: "601.4.6.2") > TokenEstimate.tokens(in: "abcdefghi"))
         #expect(TokenEstimate.tokens(in: "") == 0)

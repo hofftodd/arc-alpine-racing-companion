@@ -119,3 +119,15 @@ def test_role_search_terms():
     swift = {ids[case]: strings(terms) for case, terms in re.findall(r"case \.(\w+): \[(.*?)\]", body)}
     swift.pop("none")
     assert swift == ev.ROLE_TERMS
+
+
+def test_medical_collection_name():
+    """Answers citing a document in this Library section get the "not medical advice" note."""
+    import yaml
+
+    models = (KIT / "Models.swift").read_text()
+    name = re.search(r'static let medicalCollection = "([^"]+)"', models).group(1)
+    catalog = yaml.safe_load((ROOT / "ingest/catalog.yaml").read_text())
+    collections = {group.get("defaults", {}).get("collection") for group in catalog["groups"]}
+    assert name in collections
+

@@ -2,6 +2,7 @@ import RulebookKit
 import SwiftUI
 
 struct MessageView: View {
+    @Environment(AppModel.self) private var model
     let message: ChatMessage
     let isStreaming: Bool
     let open: (Citation) -> Void
@@ -71,6 +72,11 @@ struct MessageView: View {
                         .padding(.top, 6)
                     }
                     .font(.callout)
+                }
+
+                if !citations.isEmpty, !message.failed, !isStreaming {
+                    Text(AnswerNotice.text(for: cited.compactMap { model.store?.document(id: $0.documentID) }))
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
 
                 if let engine = message.engine, !isStreaming {
