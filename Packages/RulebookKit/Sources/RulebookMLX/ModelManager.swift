@@ -49,7 +49,7 @@ public final class ModelManager {
     /// For the Settings note on devices below the minimum.
     public static let requirement = "a Mac, or an iPhone or iPad with at least 12 GB of memory"
     /// Free space needed to download: the weights plus room to finish writing them.
-    static let requiredFreeSpace: Int64 = 6_500_000_000
+    nonisolated static let requiredFreeSpace: Int64 = 6_500_000_000
     /// Memory MLX may keep for reuse between answers; without a limit the cache grows with every
     /// prompt and iOS closes the app.
     private static let cacheLimit = 256 * 1024 * 1024
