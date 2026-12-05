@@ -17,6 +17,8 @@ struct RootView: View {
 
     @State private var selection: Destination?
     @State private var showingSettings = false
+    @State private var renaming: Conversation?
+    @State private var newTitle = ""
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -42,8 +44,16 @@ struct RootView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
+                            // Right-click on the Mac, touch and hold on iPhone and iPad.
+                            .contextMenu {
+                                Button("Rename…", systemImage: "pencil") {
+                                    newTitle = conversation.title
+                                    renaming = conversation
+                                }
+                                Button("Delete", systemImage: "trash", role: .destructive) { delete(conversation) }
+                            }
                         }
-                        .onDelete(perform: delete)
+                        .onDelete { offsets in offsets.map { conversations[$0] }.forEach(delete) }
                     }
                 }
                 .navigationTitle("ARC")
@@ -87,8 +97,20 @@ struct RootView: View {
             .sheet(isPresented: $showingSettings) {
                 NavigationStack { SettingsView() }
             }
+            .alert("Rename question", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Title", text: $newTitle)
+                Button("Rename", action: rename)
+                Button("Cancel", role: .cancel) { renaming = nil }
+            }
             .onAppear {
-                if selection == nil, conversations.isEmpty { newConversation() }
+                guard selection == nil else { return }
+                if conversations.isEmpty {
+                    newConversation()
+                } else if showsDetailBesideList {
+                    // iPad and Mac have room for the chat next to the list: open the latest
+                    // question rather than an empty pane. iPhone starts on the list.
+                    selection = .chat
+                }
             }
             .onChange(of: selection) {
                 // Ask with no questions yet starts one.
@@ -119,11 +141,29 @@ struct RootView: View {
         selection = .conversation(conversation.persistentModelID)
     }
 
-    private func delete(at offsets: IndexSet) {
-        for index in offsets {
-            let conversation = conversations[index]
-            if selection == .conversation(conversation.persistentModelID) { selection = nil }
-            context.delete(conversation)
+    private var showsDetailBesideList: Bool {
+        #if os(iOS)
+            sizeClass == .regular
+        #else
+            true
+        #endif
+    }
+
+    private func rename() {
+        let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty, let conversation = renaming {
+            conversation.title = title
+            try? context.save()
         }
+        renaming = nil
+    }
+
+    private func delete(_ conversation: Conversation) {
+        // "Ask" shows the latest question, so it is showing this one if this is the latest.
+        let showing = selection == .conversation(conversation.persistentModelID)
+            || (selection == .chat && conversations.first == conversation)
+        if showing { selection = nil }
+        context.delete(conversation)
+        try? context.save()
     }
 }
