@@ -57,6 +57,12 @@ It runs entirely on your device. No signal on the hill? No problem.
   answers focus on what *you* need to do, and say when something is another official's call.
 - **Officials' shorthand.** TD, GS, SL, DNF, DSQ, EET and other common abbreviations are
   understood.
+- **Ask out loud.** Tap the microphone and dictate the question; speech is recognized on the
+  device, with officials' vocabulary (DSQ, TDTR, hairpin) built in.
+- **Forms, ready to print.** The Master Packet forms are in the Library, and any page can be
+  printed from the viewer.
+- **Quotations are checked.** If an answer puts words in quotation marks that aren't word for
+  word in its sources, ARC flags them, so a paraphrase never passes for the rule's text.
 - **Works offline.** Everything, including the language model, runs on the device.
 
 ## How it works, in one paragraph
@@ -167,7 +173,14 @@ guides):
   Currently 42/42 for both.
 - **Everyday officials' questions** (`ingest/eval/questions.yaml`): every one must find an
   expected document in the top 5 (for table questions, the transcribed table itself).
-  Currently 44/44.
+  Currently 48/48, including second questions in a conversation (`after:`), which the app
+  searches alone or together with the previous question depending on how they are worded.
+
+The scores come from a Python copy of the app's ranking (`ingest/eval/eval_retrieval.py`),
+without the semantic list, which needs Apple's embedder. `ingest/tests/test_swift_parity.py`
+compares its numbers, word lists and patterns with the Swift source and fails when they differ,
+so change both sides together. `scripts/build_resources.sh` stops with an error when a graded
+question misses.
 
 ### Capturing real screenshots
 

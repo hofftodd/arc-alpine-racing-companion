@@ -1,5 +1,6 @@
 import Foundation
 import HuggingFace
+import MLX
 import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
@@ -26,11 +27,17 @@ public final class ModelManager {
     /// Gemma 4 E4B was the most accurate small model in the bake-off (no wrong statements, every
     /// answer cited). The QAT build is larger (6.8 GB), so this is the plain 4-bit one.
     public static let repositoryID = "mlx-community/gemma-4-e4b-it-4bit"
+    /// The exact upload that was tested, so a later change to the repository can't alter answers.
+    public static let repositoryRevision = "475b9088d29754a3379866cf5aeb6b41acd313c2"
     public nonisolated static let displayName = "Gemma 4 E4B"
     public static let approximateDownloadSize = "5.2 GB"
 
     /// Gemma 4 E4B needs about 5 GB of RAM while running; below this, use Apple's model instead.
-    public static let minimumMemory: UInt64 = 8 * 1_073_741_824
+    /// Devices sold as 8 GB report a little less than 8 GiB, so the threshold is 7.
+    public static let minimumMemory: UInt64 = 7 * 1_073_741_824
+    /// Memory MLX may keep for reuse between answers; without a limit the cache grows with every
+    /// prompt and iOS closes the app.
+    private static let cacheLimit = 256 * 1024 * 1024
 
     public private(set) var state: State
     private var container: ModelContainer?
@@ -65,23 +72,32 @@ public final class ModelManager {
     }
 
     /// Downloads if needed, then loads the model into memory.
-    public func prepare() {
+    /// - Parameter keepLoaded: false to only download, when another engine answers questions;
+    ///   the ~5 GB is then released straight away.
+    public func prepare(keepLoaded: Bool = true) {
         guard loadTask == nil, container == nil else { return }
         loadTask = Task {
             defer { loadTask = nil }
             do {
+                MLX.Memory.cacheLimit = Self.cacheLimit
                 if let directory = localSnapshot {
                     state = .loading
                     container = try await LLMModelFactory.shared.loadContainer(
                         from: directory, using: #huggingFaceTokenizerLoader())
                 } else {
-                    container = try await download()
+                    var downloaded: ModelContainer? = try await download()
+                    if keepLoaded { container = downloaded }
+                    downloaded = nil
+                    if !keepLoaded { MLX.Memory.clearCache() }
                 }
-                state = .ready
-            } catch is CancellationError {
-                state = isDownloaded ? .downloaded : .notDownloaded
+                state = container == nil ? .downloaded : .ready
             } catch {
-                state = .failed(error.localizedDescription)
+                // Cancel arrives as CancellationError or as the downloader's own error.
+                if Task.isCancelled || error is CancellationError {
+                    state = isDownloaded ? .downloaded : .notDownloaded
+                } else {
+                    state = .failed(error.localizedDescription)
+                }
             }
         }
     }
@@ -92,7 +108,10 @@ public final class ModelManager {
 
     /// Frees the ~5 GB the model uses (e.g. when the app moves to the background on iPhone).
     public func unload() {
+        guard container != nil else { return }
         container = nil
+        // Dropping the reference alone leaves the weights in MLX's buffer cache.
+        MLX.Memory.clearCache()
         if state == .ready { state = .downloaded }
     }
 
@@ -128,7 +147,7 @@ public final class ModelManager {
         let container = try await LLMModelFactory.shared.loadContainer(
             from: recorder,
             using: #huggingFaceTokenizerLoader(),
-            configuration: ModelConfiguration(id: Self.repositoryID)
+            configuration: ModelConfiguration(id: Self.repositoryID, revision: Self.repositoryRevision)
         ) { progress in
             Task { @MainActor [weak self = self] in
                 self?.state = .downloading(progress: progress.fractionCompleted)

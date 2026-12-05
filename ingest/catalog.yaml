@@ -1,6 +1,6 @@
 # Identifies each reference document and says how to index it.
 #
-# build_index.py scans the documents folder (default: ingest/documents/) for
+# build_index.py scans the documents folder (ingest/library/documents/, else ingest/documents/) for
 # PDF, PPTX / PPT and Word / Excel files (converted with LibreOffice) and matches each file to an entry below: an entry
 # matches when one of its `match` keys appears in the filename (case, spaces
 # and punctuation are ignored; the longest matching key wins). Files that match
@@ -14,8 +14,8 @@
 #   title         shown in citations and the Library
 #   collection    Library section
 #   jurisdiction  oisra | usss | fis | reference. The race context chosen in a
-#                 conversation gives its jurisdiction precedence (see RaceContext.swift)
-#   style         outline (default) | rules (3-digit numbered rules) | guide (numbered
+#                 conversation gives its jurisdiction precedence (see AnswerContext.swift)
+#   style         outline (default) | rules (3- or 4-digit numbered rules) | guide (numbered
 #                 rules plus ALL-CAPS narrative chapters, e.g. the Competition Guide) | slides
 #   roles         officials the document is written for; answers for that role rank it
 #                 higher. Ids: competition-official gate-judge chief-of-course chief-of-race
