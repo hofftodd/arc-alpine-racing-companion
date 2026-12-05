@@ -158,6 +158,7 @@ one), run `scripts/release.sh` (step 3), and add the new build to your groups. T
 | *Signing for "AlpineRacingCompanion" requires a development team* | Step 1.4: create `App/Config/Local.xcconfig` with your Team ID, then `xcodegen generate` again. |
 | *The bundle version must be higher than the previously uploaded version* | Run `scripts/bump_build.sh`, then `xcodegen generate`, and archive again. (`scripts/release.sh` does this for you.) If the message names version ‘1’, the archive isn't picking up the number from `project.yml`: check the two `CFBundle…Version` lines there. |
 | `scripts/release.sh` stops with *No Accounts* or *No profiles for … were found* | Sign in under Xcode → **Settings → Accounts**, or set the three `ASC_…` variables (step 3). |
+| `scripts/release.sh` says *stopped; the full output is in …* | The lines above it are Xcode's errors; the named file under `build/release/` has everything Xcode printed. |
 | `scripts/release.sh` stopped after one platform uploaded | Run it again; it takes a fresh build number and uploads both. |
 | *Missing app icon* or *Invalid image… alpha channel* | Don't edit the icon in Preview; regenerate it with `docs/icon/render.js` (see `docs/icon/`). |
 | *Provisioning profile doesn't include the com.apple.developer.kernel.increased-memory-limit entitlement* | In Signing & Capabilities click **+ Capability → Increased Memory Limit**, or enable it for the app ID at developer.apple.com → Identifiers. |

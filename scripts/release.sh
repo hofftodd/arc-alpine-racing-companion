@@ -44,18 +44,29 @@ if [ -n "${ASC_KEY_PATH:-}" ]; then
         -authenticationKeyIssuerID "$ASC_ISSUER_ID")
 fi
 
+# Run one xcodebuild step with its output in a log file: the dependencies' shader code alone
+# prints hundreds of harmless warning lines. On failure, show the errors and where the log is.
+step() {
+  local log="$out/$1.log"; shift
+  if ! "$@" >"$log" 2>&1; then
+    grep -E "error:|\*\* [A-Z]+ FAILED" "$log" | head -20 >&2 || true
+    fail "stopped; the full output is in $log"
+  fi
+}
+
 rm -rf "$out"
+mkdir -p "$out"
 for platform in iOS macOS; do
   archive="$out/ARC-$platform.xcarchive"
   echo "== $platform: archiving ARC $version ($build)"
-  xcodebuild archive -quiet -project "$project.xcodeproj" -scheme "$project" \
+  step "$platform-archive" xcodebuild archive -project "$project.xcodeproj" -scheme "$project" \
     -destination "generic/platform=$platform" -archivePath "$archive" \
     -allowProvisioningUpdates -skipMacroValidation -skipPackagePluginValidation \
     ${auth[@]+"${auth[@]}"}
   archived=$(/usr/libexec/PlistBuddy -c "Print :ApplicationProperties:CFBundleVersion" "$archive/Info.plist")
   [ "$archived" = "$build" ] || fail "the archive says build $archived, not $build; not uploading."
   echo "== $platform: uploading"
-  xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out/$platform" \
+  step "$platform-upload" xcodebuild -exportArchive -archivePath "$archive" -exportPath "$out/$platform" \
     -exportOptionsPlist scripts/ExportOptions.plist -allowProvisioningUpdates \
     ${auth[@]+"${auth[@]}"}
 done
