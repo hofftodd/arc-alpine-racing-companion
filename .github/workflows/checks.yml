@@ -90,9 +90,9 @@ jobs:
       - name: Install LibreOffice, OCRmyPDF and the Python packages
         if: steps.library.outcome == 'success'
         run: |
-          # LibreOffice converts the slide decks; OCRmyPDF makes the scanned PDF searchable.
+          # LibreOffice converts the slide decks, Word forms and spreadsheets; OCRmyPDF makes the scanned PDF searchable.
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libreoffice-impress libreoffice-writer ocrmypdf > /dev/null
+          sudo apt-get install -y -qq --no-install-recommends libreoffice-impress libreoffice-writer libreoffice-calc ocrmypdf > /dev/null
           pip install -r ingest/requirements.txt
       - name: Build the search index
         if: steps.library.outcome == 'success'
