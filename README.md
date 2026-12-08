@@ -191,6 +191,14 @@ compares its numbers, word lists and patterns with the Swift source and fails wh
 so change both sides together. `scripts/build_resources.sh` stops with an error when a graded
 question misses.
 
+GitHub also runs these checks against the real documents (the `retrieval eval` job), once the
+repository has an `ARC_LIBRARY_TOKEN` secret: a fine-grained personal access token with
+read-only **Contents** access to `hofftodd/arc-library`. Without it, and on pull requests from
+forks, the job skips with a notice. Because the logs are public, it prints scores only and names
+a missed question by id (`sg-referee #12 p.8`: the 12th question of that guide in the library's
+`eval/study_guide_questions.yaml`, from page 8), never by its text. It also reports how often the
+guide page a question came from is itself in the top 5, which is not graded.
+
 ### Capturing real screenshots
 
 The images above are mockups (`docs/screenshots/mockups.html`, rendered with

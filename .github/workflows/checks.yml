@@ -2,9 +2,11 @@
 # - the leak guard (no reference documents in this public repository) and the Python tests, which
 #   include the check that the retrieval scorer still matches the Swift ranking;
 # - the Swift tests of the search and answer logic;
-# - unsigned builds of the whole app for the Mac and for iPhone and iPad, to catch compile errors.
-# The private library is not checked out, so the app is built without documents and the tests
-# that need them skip here; run those with scripts/build_resources.sh.
+# - unsigned builds of the whole app for the Mac and for iPhone and iPad, to catch compile errors;
+# - the retrieval eval: the search index built from the private library, scored against the
+#   study-guide questions (see the eval job for the ARC_LIBRARY_TOKEN secret it needs).
+# The other jobs do not check out the private library, so the app is built without documents and
+# the tests that need them skip there.
 name: Checks
 
 on:
@@ -28,6 +30,87 @@ jobs:
         run: pip install -r ingest/requirements.txt
       - name: Python tests
         run: python -m pytest ingest/tests
+
+  # Builds the search index from the private library and reports how often the answering passage
+  # and the cited rule are in the top results (ingest/eval/eval_retrieval.py --study-guides).
+  # Fails when a graded question misses, as scripts/build_resources.sh does.
+  #
+  # Needs the repository secret ARC_LIBRARY_TOKEN: a fine-grained personal access token with
+  # read-only "Contents" access to hofftodd/arc-library. Without it (and on pull requests from
+  # forks, which get no secrets) the job skips with a notice instead of failing.
+  #
+  # This repository and its logs are public, so nothing here may print document text:
+  # - the index build's output goes to a file, and only its summary line is shown;
+  # - the eval runs with --redact, which names missed questions by id ("sg-referee #12 p.8"),
+  #   never by their text (look them up in the library's eval/study_guide_questions.yaml);
+  # - pytest is not run here, since its assertion messages would quote the questions;
+  # - no cache or artifact is saved: caches can be restored by pull requests from forks.
+  eval:
+    name: retrieval eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check for the library token
+        id: token
+        env:
+          ARC_LIBRARY_TOKEN: ${{ secrets.ARC_LIBRARY_TOKEN }}
+        run: |
+          if [ -n "$ARC_LIBRARY_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Retrieval eval skipped::No ARC_LIBRARY_TOKEN secret (or a pull request from a fork), so the private library cannot be fetched."
+            echo "Retrieval eval skipped: no \`ARC_LIBRARY_TOKEN\` secret, so the private library cannot be fetched." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+      - name: Find the library commit this commit uses
+        id: pin
+        if: steps.token.outputs.present == 'true'
+        run: echo "sha=$(git ls-tree HEAD ingest/library | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+      - name: Check out the private library
+        id: library
+        if: steps.token.outputs.present == 'true'
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: hofftodd/arc-library
+          ref: ${{ steps.pin.outputs.sha }}
+          path: ingest/library
+          token: ${{ secrets.ARC_LIBRARY_TOKEN }}
+          persist-credentials: false
+      - name: Report a library that could not be fetched
+        if: steps.token.outputs.present == 'true' && steps.library.outcome != 'success'
+        run: |
+          echo "::warning title=Retrieval eval skipped::Could not fetch hofftodd/arc-library with ARC_LIBRARY_TOKEN. The token may have expired or lack read access to its contents."
+          echo "Retrieval eval skipped: could not fetch the private library with \`ARC_LIBRARY_TOKEN\` (expired, or no read access to hofftodd/arc-library)." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v5
+        if: steps.library.outcome == 'success'
+        with:
+          python-version: "3.12"
+      - name: Install LibreOffice, OCRmyPDF and the Python packages
+        if: steps.library.outcome == 'success'
+        run: |
+          # LibreOffice converts the slide decks, Word forms and spreadsheets; OCRmyPDF makes the scanned PDF searchable.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libreoffice-impress libreoffice-writer libreoffice-calc ocrmypdf > /dev/null
+          pip install -r ingest/requirements.txt
+      - name: Build the search index
+        if: steps.library.outcome == 'success'
+        run: |
+          # The full log can name sections of the documents, so show only its last line and the warning count.
+          if python ingest/build_index.py --out "$RUNNER_TEMP/rulebook.sqlite" --pdf-out "$RUNNER_TEMP/pdfs" \
+              --cache "$RUNNER_TEMP/cache" > "$RUNNER_TEMP/build.log" 2>&1; then
+            tail -n 1 "$RUNNER_TEMP/build.log" | sed "s|$RUNNER_TEMP/||"
+            echo "$(grep -c '^warning' "$RUNNER_TEMP/build.log" || true) warnings (not shown: they can quote the documents)"
+          else
+            echo "::error title=Index build failed::build_index.py failed; its log is withheld because it can quote the documents. Run scripts/build_resources.sh locally."
+            exit 1
+          fi
+      - name: Score retrieval
+        if: steps.library.outcome == 'success'
+        run: |
+          python ingest/eval/eval_retrieval.py --db "$RUNNER_TEMP/rulebook.sqlite" --study-guides --redact \
+            --summary "$GITHUB_STEP_SUMMARY"
 
   swift:
     runs-on: macos-26
