@@ -58,3 +58,25 @@ def test_follow_ups_lean_on_the_previous_question():
     assert not ev.is_follow_up("What does 614.2 say about that?", previous)
     assert ev.retrieval_query("In slalom?", previous) == "How long is inspection? In slalom?"
     assert ev.retrieval_query("What is a false start?", previous) == "What is a false start?"
+
+
+def test_redacted_report_names_questions_without_quoting_them(tmp_path, monkeypatch, capsys):
+    """CI logs are public, so --redact must not print the (copied) study-guide questions."""
+    db = Path(__file__).resolve().parents[2] / "Packages/RulebookKit/Tests/RulebookKitTests/Fixtures/sample.sqlite"
+    secret = "Which flamingo colour must the zzyzx panels be?"
+    guides = tmp_path / "study_guide_questions.yaml"
+    guides.write_text(
+        "guides:\n- slug: sg-test\n  role: referee\n  questions:\n"
+        f"  - q: {secret}\n    page: 3\n    rules: ['614.2']\n")
+    everyday = tmp_path / "questions.yaml"
+    everyday.write_text("questions: []\n")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setattr(sys, "argv", [
+        "eval_retrieval.py", "--db", str(db), "--questions", str(everyday), "--study-guides",
+        "--study-guide-questions", str(guides), "--redact", "--summary", str(summary)])
+    assert ev.main() == 1
+    out = capsys.readouterr().out
+    assert "MISS sg-test #1 p.3" in out
+    assert "flamingo" not in out and "zzyzx" not in out
+    assert "flamingo" not in summary.read_text()
+    assert "| Study-guide questions answered in the top 5 | 0/1 = 0% |" in summary.read_text()

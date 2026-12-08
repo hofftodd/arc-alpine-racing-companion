@@ -10,6 +10,10 @@ constant here differs from the Swift source, so change both together.
 Exits 1 when any graded question misses.
 
 Usage: python3 ingest/eval/eval_retrieval.py --db App/Resources/rulebook.sqlite [-k 5] [-v]
+
+--redact (used in CI, whose logs are public) prints only scores and question ids such as
+"sg-referee #12 p.8", never the study-guide questions or passage text; --summary FILE also
+writes the scores as a Markdown table there (e.g. $GITHUB_STEP_SUMMARY).
 """
 
 from __future__ import annotations
@@ -385,9 +389,9 @@ def study_guide_recall(db: sqlite3.Connection, path: Path, k: int, verbose: bool
     """Every standalone study-guide question must retrieve a passage that answers it: from its
     own guide, citing one of the rules the guide lists for it, or containing all its key terms."""
     data = yaml.safe_load(path.read_text())
-    result = {"hits": 0, "total": 0, "context_dependent": 0, "misses": []}
+    result = {"hits": 0, "total": 0, "context_dependent": 0, "misses": [], "miss_ids": [], "page_hits": 0}
     for guide in data["guides"]:
-        for item in guide["questions"]:
+        for number, item in enumerate(guide["questions"], 1):
             if not graded(item):
                 result["context_dependent"] += 1
                 continue
@@ -407,6 +411,11 @@ def study_guide_recall(db: sqlite3.Connection, path: Path, k: int, verbose: bool
                     ok = True
                     break
             result["hits"] += ok
+            # The guide page the question was taken from, itself among the top k (reported, not graded).
+            result["page_hits"] += any(slug == guide["slug"] and start <= item["page"] <= end
+                                       for slug, start, end, *_ in found)
+            if not ok:
+                result["miss_ids"].append(question_id(guide, number, item))
             line = f"{'HIT ' if ok else 'MISS'} [{guide['slug']} p{item['page']}] {item['q']!r} -> {[s for s, *_ in found]}"
             if not ok:
                 result["misses"].append(line)
@@ -415,15 +424,25 @@ def study_guide_recall(db: sqlite3.Connection, path: Path, k: int, verbose: bool
     return result
 
 
+def question_id(guide: dict, number: int, item: dict) -> str:
+    """Names a study-guide question without quoting it: "sg-referee #12 p.8" is the 12th question
+    of that guide in the questions file, from page 8 of the guide."""
+    return f"{guide['slug']} #{number} p.{item['page']}"
+
+
+def share(hits: int, total: int) -> str:
+    return f"{hits}/{total} = {hits / max(1, total):.0%}"
+
+
 def cited_rule_recall(db: sqlite3.Connection, path: Path, k: int) -> dict:
     """For study-guide questions that cite rules ("[623.1.1]"), is the cited rule's own passage
     (a numbered rule in a rulebook such as the ACR) among the top k? Rules the bundled
     rulebooks don't contain (ICR-only numbers) are counted separately."""
     data = yaml.safe_load(path.read_text())
     known = {r[0] for r in db.execute("SELECT number FROM toc WHERE number IS NOT NULL")}
-    result = {"hits": 0, "total": 0, "not_in_rulebooks": 0, "misses": []}
+    result = {"hits": 0, "total": 0, "not_in_rulebooks": 0, "misses": [], "miss_ids": []}
     for guide in data["guides"]:
-        for item in guide["questions"]:
+        for number, item in enumerate(guide["questions"], 1):
             rules = [r for r in item["rules"] if r in known or r.lstrip("U") in known or f"U{r}" in known]
             if not item["rules"] or not graded(item):
                 continue
@@ -439,6 +458,7 @@ def cited_rule_recall(db: sqlite3.Connection, path: Path, k: int) -> dict:
             result["hits"] += ok
             if not ok:
                 result["misses"].append(f"MISS rule {rules} {item['q']!r}")
+                result["miss_ids"].append(question_id(guide, number, item))
     return result
 
 
@@ -450,33 +470,52 @@ def main() -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--study-guides", action="store_true", help="also check every study-guide question")
     p.add_argument("--study-guide-questions", type=Path, default=STUDY_GUIDE_QUESTIONS)
+    p.add_argument("--redact", action="store_true",
+                   help="print scores and question ids only, never question or document text (for public CI logs)")
+    p.add_argument("--summary", type=Path, help="append the scores as a Markdown table to this file")
     args = p.parse_args()
+    if args.redact and args.verbose:
+        p.error("--verbose prints the questions, so it cannot be combined with --redact")
     db = sqlite3.connect(args.db)
-    if args.study_guides:
-        r = study_guide_recall(db, args.study_guide_questions, args.k, args.verbose)
-        for line in r["misses"]:
-            print(line)
-        print(f"study guides hit@{args.k}: {r['hits']}/{r['total']} = {r['hits'] / max(1, r['total']):.0%}"
-              f" ({r['context_dependent']} context-dependent follow-ups not graded)")
-        c = cited_rule_recall(db, args.study_guide_questions, args.k)
-        wide = cited_rule_recall(db, args.study_guide_questions, 2 * args.k)
-        for line in c["misses"]:
-            print(line)
-        print(f"cited rule in top {args.k}: {c['hits']}/{c['total']} = {c['hits'] / max(1, c['total']):.0%};"
-              f" top {2 * args.k}: {wide['hits']}/{wide['total']} = {wide['hits'] / max(1, wide['total']):.0%}"
-              f" ({c['not_in_rulebooks']} cite only rules not in the bundled rulebooks)\n")
-    questions = yaml.safe_load(args.questions.read_text())["questions"]
-    hits = 0
+    rows: list[tuple[str, str]] = []  # (check, score) for --summary
     failed = False
     if args.study_guides:
+        r = study_guide_recall(db, args.study_guide_questions, args.k, args.verbose)
+        for line in (r["miss_ids"] if args.redact else r["misses"]):
+            print(f"MISS {line}" if args.redact else line)
+        print(f"study guides hit@{args.k}: {share(r['hits'], r['total'])}"
+              f" ({r['context_dependent']} context-dependent follow-ups not graded)")
+        print(f"study guides, source page in top {args.k}: {share(r['page_hits'], r['total'])} (reported, not graded)")
+        c = cited_rule_recall(db, args.study_guide_questions, args.k)
+        wide = cited_rule_recall(db, args.study_guide_questions, 2 * args.k)
+        for line in (c["miss_ids"] if args.redact else c["misses"]):
+            print(f"MISS cited rule {line}" if args.redact else line)
+        print(f"cited rule in top {args.k}: {share(c['hits'], c['total'])};"
+              f" top {2 * args.k}: {share(wide['hits'], wide['total'])}"
+              f" ({c['not_in_rulebooks']} cite only rules not in the bundled rulebooks)\n")
+        rows += [(f"Study-guide questions answered in the top {args.k}", share(r["hits"], r["total"])),
+                 (f"Study-guide source page in the top {args.k} (not graded)", share(r["page_hits"], r["total"])),
+                 (f"Cited rule in the top {args.k}", share(c["hits"], c["total"])),
+                 (f"Cited rule in the top {2 * args.k}", share(wide["hits"], wide["total"]))]
         failed = bool(r["misses"] or c["misses"] or wide["misses"])
+    # The everyday questions are written for this repository (ingest/eval/questions.yaml), so
+    # printing them is fine even with --redact.
+    questions = yaml.safe_load(args.questions.read_text())["questions"]
+    hits = 0
     for item in questions:
         ok, found = question_hit(db, item, args.k)
         hits += ok
         if args.verbose or not ok:
             print(f"{'HIT ' if ok else 'MISS'} {item['q']!r} -> {found}")
-    print(f"\nhit@{args.k}: {hits}/{len(questions)} = {hits / max(1, len(questions)):.0%}")
-    return 1 if failed or hits < len(questions) else 0
+    print(f"\nhit@{args.k}: {share(hits, len(questions))}")
+    rows.append((f"Everyday questions with an expected document in the top {args.k}", share(hits, len(questions))))
+    failed = failed or hits < len(questions)
+    if args.summary:
+        with args.summary.open("a") as out:
+            out.write("### Retrieval eval\n\n| Check | Score |\n|---|---|\n")
+            out.writelines(f"| {check} | {score} |\n" for check, score in rows)
+            out.write(f"\n{'Some graded questions missed: see the job log for their ids.' if failed else 'Every graded question hit.'}\n")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
