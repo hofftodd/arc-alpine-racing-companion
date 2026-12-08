@@ -8,6 +8,8 @@ import RulebookKit
 //
 // The file is named after the index version and Apple's embedding model. The app uses it only
 // when both match what it finds on the device; otherwise it computes its own, as before.
+// embeddings.json beside it records both, so scripts/check_embeddings.py can stop a release whose
+// vectors were made with a model iPhones don't have.
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("embed-index: \(message)\n".utf8))
@@ -35,7 +37,8 @@ do {
     guard FileManager.default.fileExists(atPath: file.path) else {
         fail("could not write \(file.path)")
     }
-    print("Wrote \(file.path): \(chunks.count) passages, model \(embedder.identifier)")
+    let stamp = try await index.writeStamp()
+    print("Wrote \(file.path): \(stamp.passages) passages, model \(stamp.model)")
 } catch {
     fail(error.localizedDescription)
 }

@@ -1,0 +1,6 @@
+# The Apple embedding model (identifier and revision) that ARC uses on iPhone and iPad.
+# scripts/release.sh stops when the search embeddings built on the Mac were made with any other
+# model, because iPhones would ignore them and rebuild their own ("Preparing smart search…").
+# Read it on an iPhone: ARC → Settings → Smart search → Model on this device.
+# Set from the Mac's build on 2026-12-08; not yet confirmed on an iPhone.
+5C45D94E-BAB4-4927-94B6-8B5745C46289-r1

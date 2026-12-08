@@ -316,6 +316,32 @@ private final class OverflowOnceBackend: LLMBackend, @unchecked Sendable {
         #expect(!FileManager.default.fileExists(atPath: unused.path))
         #expect(shipped.fileName == "embeddings-\(store.indexVersion)-hashing-test.bin")
     }
+
+    @Test func stampNamesTheIndexAndModelOfTheShippedVectors() async throws {
+        let store = try fixtureStore()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let index = SemanticIndex(embedder: HashingEmbedder(), cacheDirectory: folder, indexVersion: store.indexVersion)
+        await #expect(throws: (any Error).self) { try await index.writeStamp() }  // nothing built yet
+        await index.build(chunks: try store.allChunks())
+        let written = try await index.writeStamp()
+
+        let stamp = try #require(EmbeddingStamp.read(from: folder))
+        #expect(stamp == written)
+        #expect(stamp.indexVersion == store.indexVersion)
+        #expect(stamp.model == "hashing-test")
+        #expect(stamp.dimension == 512)
+        #expect(stamp.passages == (try store.allChunks()).count)
+        #expect(stamp.file == index.fileName)
+        // The vectors file it names is the one beside it, with the size the header promises.
+        let size = try #require(try FileManager.default.attributesOfItem(atPath: folder.appending(path: stamp.file).path)[.size] as? Int)
+        #expect(size == 16 + stamp.passages * 8 + stamp.passages * stamp.dimension * 4)
+        // The keys scripts/check_embeddings.py reads.
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appending(path: EmbeddingStamp.fileName))) as? [String: Any])
+        #expect(Set(json.keys) == ["format", "index_version", "model", "dimension", "passages", "file"])
+        #expect(EmbeddingStamp.read(from: nil) == nil)
+    }
 }
 
 @Suite struct CitationTests {

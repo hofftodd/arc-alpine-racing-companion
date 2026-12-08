@@ -155,7 +155,10 @@ Intelligence or search mode.
 3. Run `scripts/build_resources.sh`. It rebuilds the index, stops if a retrieval check
    misses, and computes the search embeddings the app ships with (on a Mac).
 4. Rebuild the app. Search works from the first launch; a device whose Apple embedding model
-   differs from the Mac's computes its own embeddings once, in about a minute.
+   differs from the Mac's computes its own embeddings once, in about a minute. The embeddings
+   carry a stamp (`embeddings.json`) naming their model, and `scripts/release.sh` stops when it
+   isn't the iPhone model pinned in `App/Config/ios-embedding-model.txt`
+   (`python3 ingest/check_embeddings.py` runs the same check).
 5. Commit the document in the **library** repository, never in this one
    (`scripts/check_public.sh` catches mistakes).
 
