@@ -17,6 +17,10 @@ final class AppModel {
     let loadError: String?
     let answerService: AnswerService?
     let semanticIndex: SemanticIndex?
+    /// Apple's embedding model on this device, and the one the shipped vectors were made with
+    /// (Settings shows both: App/Config/ios-embedding-model.txt is set from the first).
+    let searchModel: String?
+    let shippedSearchModel: String?
     let modelManager = ModelManager()
     private(set) var semanticProgress: Double?
 
@@ -38,18 +42,22 @@ final class AppModel {
         defaultContext = UserDefaults.standard.data(forKey: "defaultContext")
             .flatMap { try? JSONDecoder().decode(AnswerContext.self, from: $0) } ?? .default
 
+        let embedder = ContextualTextEmbedder()
+        // Computed on the Mac by scripts/build_resources.sh; absent in a plain build.
+        let bundledEmbeddings = Bundle.main.url(forResource: "Embeddings", withExtension: nil)
+        searchModel = embedder?.identifier
+        shippedSearchModel = EmbeddingStamp.read(from: bundledEmbeddings)?.model
         do {
             guard let url = Bundle.main.url(forResource: "rulebook", withExtension: "sqlite") else {
                 throw CocoaError(.fileNoSuchFile)
             }
             let store = try RulebookStore(url: url)
-            let semantic = ContextualTextEmbedder().map {
+            let semantic = embedder.map {
                 SemanticIndex(
                     embedder: $0,
                     cacheDirectory: URL.applicationSupportDirectory.appending(path: "Embeddings"),
                     indexVersion: store.indexVersion,
-                    // Computed on the Mac by scripts/build_resources.sh; absent in a plain build.
-                    bundledDirectory: Bundle.main.url(forResource: "Embeddings", withExtension: nil))
+                    bundledDirectory: bundledEmbeddings)
             }
             self.store = store
             self.semanticIndex = semantic

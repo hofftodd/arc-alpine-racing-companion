@@ -19,6 +19,7 @@ __pycache__/
 App/Resources/Documents/*.pdf
 App/Resources/rulebook.sqlite
 App/Resources/Embeddings/*.bin
+App/Resources/Embeddings/embeddings.json
 ingest/.build/
 
 # The reference documents and text copied from them never go in this public repository.

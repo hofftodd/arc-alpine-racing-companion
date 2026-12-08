@@ -88,6 +88,7 @@ public actor SemanticIndex {
     private let embedder: any TextEmbedder
     private let cacheURL: URL?
     private let bundledURL: URL?
+    private let indexVersion: String
     /// "embeddings-<index version>-<embedding model>.bin": vectors are only valid for both.
     public nonisolated let fileName: String
     public private(set) var state: State = .idle
@@ -103,6 +104,7 @@ public actor SemanticIndex {
         self.embedder = embedder
         let model = embedder.identifier.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }
         self.fileName = "embeddings-\(indexVersion)-\(model).bin"
+        self.indexVersion = indexVersion
         self.cacheURL = cacheDirectory?.appending(path: fileName)
         self.bundledURL = bundledDirectory?.appending(path: fileName)
     }
@@ -160,6 +162,18 @@ public actor SemanticIndex {
             .sorted { scores[$0] > scores[$1] }
             .prefix(limit)
             .map { (chunkIDs[$0], Double(scores[$0])) }
+    }
+
+    /// Writes embeddings.json next to the saved vectors, naming the index and model they belong to
+    /// (the embed-index tool, for the vectors shipped with the app).
+    @discardableResult
+    public func writeStamp() throws -> EmbeddingStamp {
+        guard state == .ready, let cacheURL else { throw CocoaError(.fileNoSuchFile) }
+        let stamp = EmbeddingStamp(
+            indexVersion: indexVersion, model: embedder.identifier, dimension: dimension,
+            passages: chunkIDs.count, file: fileName)
+        try stamp.write(to: cacheURL.deletingLastPathComponent())
+        return stamp
     }
 
     // MARK: Cache file: [count: Int64][dimension: Int64][ids: Int64 * count][vectors: Float32 * count * dimension]

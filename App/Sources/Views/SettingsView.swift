@@ -41,6 +41,18 @@ struct SettingsView: View {
                 LabeledContent("Status", value: FoundationModelsBackend.unavailableReason ?? "Available")
             }
 
+            Section {
+                LabeledContent("Model on this device", value: model.searchModel ?? "Not available")
+                LabeledContent("Shipped search data", value: model.shippedSearchModel ?? "None")
+            } header: {
+                Text("Smart search")
+            } footer: {
+                Text(model.searchModel != nil && model.searchModel == model.shippedSearchModel
+                    ? "The search data that came with ARC fits this device's language model."
+                    : "The search data that came with ARC was made for another language model, so this device prepares its own once.")
+            }
+            .textSelection(.enabled)
+
             Section("Documents") {
                 LabeledContent("Bundled documents", value: "\(model.store?.documents.count ?? 0)")
                 Text("Browse them in the Library.").font(.caption).foregroundStyle(.secondary)

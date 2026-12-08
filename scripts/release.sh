@@ -30,6 +30,9 @@ fi
 # --rebase keeps the build-number commit of an earlier run that failed before it could push.
 git pull --rebase --recurse-submodules
 scripts/build_resources.sh
+# Stop before the build number changes if iPhones would ignore the embeddings just computed
+# (made with another Apple model than App/Config/ios-embedding-model.txt names).
+python3 ingest/check_embeddings.py || fail "the search embeddings don't match the iPhone model; see above."
 scripts/bump_build.sh "$@"
 xcodegen generate
 
